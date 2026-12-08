@@ -70,7 +70,8 @@ describe("COMMANDS.rp / stop / resume / info", () => {
 describe("COMMANDS.memory", () => {
   test("default status", async () => {
     const ctx = makeCtxFor(makeMsg(), makeEnv());
-    assert.match(await COMMANDS.memory(ctx, { argText: "" }), /Память чата/);
+    assert.match(await COMMANDS.memory(ctx, { argText: "" }), /\*Память\*/);
+    assert.ok(ctx._replyMarkup.inline_keyboard[0].some(b => b.callback_data === "mm:l:0"), "a facts button");
   });
   test("forget wipes history/cache/role/mood/spend, settings remain", async () => {
     const cd = { ...DEFAULT_CHAT_DATA(), history: [{ content: "x" }], photoCache: { k: "d" }, role: "зек", personaState: { arousal: 4 }, spend: 1, spendCount: 5, config: { random: false } };
@@ -81,7 +82,8 @@ describe("COMMANDS.memory", () => {
     assert.equal(ctx.chatData.role, null);
     assert.deepEqual(ctx.chatData.personaState, getPersonaStateDefaults());
     assert.equal(ctx.chatData.spend, 0);
-    assert.deepEqual(ctx.chatData.config, { random: false }); // settings intact
+    assert.equal(ctx.chatData.config.random, false); // settings intact
+    assert.match(ctx.chatData.config.last_change.what, /забыто: ⚠️ Всё/); // and the card says who did it
   });
   test("forget targets: bare → usage (no wipe); per-target wipes only its slice", async () => {
     const cd = { ...DEFAULT_CHAT_DATA(), history: [{ content: "x" }], role: "зек" };
@@ -120,13 +122,15 @@ describe("COMMANDS.memory", () => {
 describe("COMMANDS.config", () => {
   test("no argument → help", async () => {
     const ctx = makeCtxFor(makeMsg(), makeEnv());
-    assert.match(await COMMANDS.config(ctx, { argText: "" }), /Управление настройками/);
+    assert.match(await COMMANDS.config(ctx, { argText: "" }), /Настройки этого чата/);
+    assert.ok(ctx._replyMarkup.inline_keyboard.flat().some(b => b.callback_data === "cf:g:0"), "section buttons");
   });
   test("reset clears everything", async () => {
     const cd = { ...DEFAULT_CHAT_DATA(), config: { random: false } };
     const ctx = makeCtxFor(makeMsg(), makeEnv(), cd);
     await COMMANDS.config(ctx, { argText: "reset" });
-    assert.deepEqual(ctx.chatData.config, {});
+    assert.equal(ctx.chatData.config.random, undefined);
+    assert.deepEqual(Object.keys(ctx.chatData.config), ["last_change"]); // only "who reset it" remains
   });
   test("unknown key → error", async () => {
     const ctx = makeCtxFor(makeMsg(), makeEnv());

@@ -2,19 +2,23 @@
 // COMMANDS: type → async (ctx, mode) => string|null (null/empty = stay silent). TECH_COMMANDS —
 // their output is NOT written to history; LLM_COMMANDS — content commands (with "typing", stored).
 
-import { MEM_MAX_FACT_CHARS, REASONING_EFFORTS, BREAK_MAX_LEVEL, BREAK_DURATION_MS } from "./constants";
+import { MEM_MAX_FACT_CHARS } from "./constants";
 import { t, tList, LOCALES } from "./i18n";
 import {
-  makeCtx, parseCommandAndArg, historyChars, tzParts, tzStamp, stripBotAddressing, pickOne, brokenLevel,
+  makeCtx, parseCommandAndArg, tzParts, tzStamp, stripBotAddressing, isAdminUser,
 } from "./utils";
 import {
   getChatData, flushChatData, saveChatConfig, setPaused, setRole,
-  clearChatHistory, dedupeChatHistory, addMemory, listMemories, clearMemories, deleteMemory, parseJson, messageStats,
+  dedupeChatHistory, addMemory, listMemories, deleteMemory, parseJson, messageStats,
 } from "./storage";
 import { ragReindexMemories } from "./rag";
-import { CONFIG_SCHEMA, CONFIG_PRESETS, getGlobalConfig, mergeConfig, buildHelp, buildConfigHelp, buildConfigGroupHelp, findConfigGroup, buildInfoStatus, setConfigParam, reasoningLabel } from "./config";
-import { fetchModelPrice, fetchOpenRouterUsage, runLLMWithHistory, getReasoningMeta, planReasoning, effortLevels } from "./llm";
-import type { ReasoningMeta } from "./llm";
+import { CONFIG_SCHEMA, CONFIG_PRESETS, CONFIG_GROUPS, getGlobalConfig, mergeConfig, buildHelp, findConfigGroup, setConfigParam, noteChange, cfgLabel, reasoningLabel } from "./config";
+import { runLLMWithHistory } from "./llm";
+import {
+  buildHubCard, buildConfigHome, buildConfigGroup, configGroupIndex, buildModelCard, applyReasoningChoice,
+  buildMemoryHome, buildRoleCard, forgetChat, mayChange,
+} from "./cards";
+import type { Card } from "./cards";
 import { recallMemories, rewriteRecallQuery, ragRetrieveMemories } from "./recall";
 import { traceEvent, listTraces, getTrace, getTraceEvent, traceLLMStats, traceStageStats } from "./trace";
 import type { TraceEventRow } from "./trace";
@@ -22,11 +26,16 @@ import { buildDefaultPrompt } from "./prompts";
 import { sendTyping, sendAndStore, syncBotCommands, sendTelegramMessage, leaveChat } from "./telegram";
 import { runIncrementalSummary } from "./summary";
 import { runMemoryCuration } from "./curation";
-import { getPersona, getPersonaStateDefaults, getAllCommands, setEngineCommands } from "./persona/registry";
+import { getPersona, getAllCommands, setEngineCommands } from "./persona/registry";
 import type { RegisteredCommand } from "./persona/registry";
-import type { BotConfig, CommandMode, Ctx, TgMessage, TgReplyMarkup } from "./types";
+import type { CommandMode, Ctx, TgMessage } from "./types";
 
 type CommandHandler = (ctx: Ctx, mode: CommandMode) => Promise<string | null>;
+
+// Answer with a card (cards.ts): its text is the reply, its buttons ride along (tryCommand sends ctx._replyMarkup).
+const show = (ctx: Ctx, c: Card): string => { ctx._replyMarkup = c.markup; return c.text; };
+// A change refused by `settings_admins_only` (in a group, only the chat's admins may change things) → the reason.
+const lockedReply = async (ctx: Ctx): Promise<string | null> => (await mayChange(ctx)) ? null : t(ctx.cfg.lang, "cfg_locked");
 
 const ENGINE_COMMANDS: Record<string, CommandHandler> = {
   help: async (ctx) => buildHelp(ctx.cfg.lang),
@@ -38,9 +47,7 @@ const ENGINE_COMMANDS: Record<string, CommandHandler> = {
     const lang = ctx.cfg.lang;
     const raw = mode.argText.trim();
 
-    if (!raw) {
-      return buildConfigHelp(ctx.cfg, ctx.chatData.config || {});
-    }
+    if (!raw) return show(ctx, buildConfigHome(ctx));
 
     // Key is the first word, value is the entire remainder (so that string validation sees spaces
     // and so that values containing separators are not truncated).
@@ -49,38 +56,45 @@ const ENGINE_COMMANDS: Record<string, CommandHandler> = {
     const cmdVal = m ? m[2] : "";
 
     if (key === "reset") {
+      const no = await lockedReply(ctx);
+      if (no) return no;
       saveChatConfig(ctx, {});
-      return t(lang, "cfg_reset_all");
+      noteChange(ctx, t(lang, "note_config_reset"));
+      return show(ctx, buildConfigHome(ctx, t(lang, "cfg_reset_all")));
     }
 
     // /config preset [name] — apply a mode (a batch of settings). Without a name — list the presets.
     if (key === "preset" || tList(lang, "cmd_preset_aliases").includes(key)) {
       const name = cmdVal.trim().toLowerCase();
-      if (!name) {
-        return [t(lang, "cfg_preset_header"),
-          ...Object.entries(CONFIG_PRESETS).map(([n, p]) => `• \`${n}\` — ${t(lang, p.desc)}`),
-        ].join("\n");
-      }
+      if (!name) return show(ctx, buildConfigHome(ctx));
       const preset = CONFIG_PRESETS[name];
       if (!preset) {
         return t(lang, "cfg_preset_notfound", name, Object.keys(CONFIG_PRESETS).map(n => `\`${n}\``).join(", "));
       }
+      const no = await lockedReply(ctx);
+      if (no) return no;
       saveChatConfig(ctx, { ...ctx.chatData.config, ...preset.config });
-      return t(lang, "cfg_preset_applied", name, t(lang, preset.desc));
+      noteChange(ctx, t(lang, "note_preset", name));
+      return show(ctx, buildConfigHome(ctx, t(lang, "cfg_preset_applied", name, t(lang, preset.desc))));
     }
 
     // /config <group> (no value) — show just that section, e.g. `/config rag`. A trailing value means
     // "set this key", so only match a group when no value was given. Keeps `/config rag on` on the set path.
     if (!cmdVal.trim()) {
       const g = findConfigGroup(lang, key);
-      if (g) return buildConfigGroupHelp(ctx.cfg, ctx.chatData.config || {}, g);
+      if (g) return show(ctx, buildConfigGroup(ctx, configGroupIndex(g)));
     }
 
     if (!CONFIG_SCHEMA[key]) {
       return t(lang, "cfg_unknown_key", key);
     }
 
-    return setConfigParam(ctx, key, cmdVal);
+    const no = await lockedReply(ctx);
+    if (no) return no;
+    // Answer with the key's section, the result on top — the new value is right there, with buttons around it.
+    const res = setConfigParam(ctx, key, cmdVal);
+    const gi = Object.keys(CONFIG_GROUPS).findIndex(gn => (CONFIG_GROUPS[gn] || []).includes(key));
+    return gi >= 0 ? show(ctx, buildConfigGroup(ctx, gi, res)) : res;
   },
 
   // /admin — HIDDEN command for admins (env ADMIN_USERNAMES). Subcommand router:
@@ -268,48 +282,17 @@ const ENGINE_COMMANDS: Record<string, CommandHandler> = {
     if (fHead === "forget" || fHead === "clear" || tList(lang, "mem_sub_forget").includes(fHead)) {
       const target = (fParts[1] || "").toLowerCase();
       if (!target) return t(lang, "mem_forget_usage");
-      const all = target === "all";
-      // target → aliases. A target wipes its own slice; `all` wipes every slice.
-      const TARGETS: Record<string, string[]> = {
-        history: ["history"], memory: ["memory", "facts"], role: ["role"],
-        state: ["state", "mood"], cache: ["cache", "photos"], spend: ["spend"],
-      };
-      const known = all || Object.values(TARGETS).some(a => a.includes(target));
-      if (!known) return t(lang, "mem_forget_usage");
-      const hit = (k: string): boolean => all || TARGETS[k].includes(target);
-
-      if (hit("history")) {
-        ctx.chatData._summary = "";
-        ctx.chatData._dailyUptoId = 0; // reset the summary boundaries (the id autoincrement is not reused)
-        ctx.chatData._cmdUptoId = 0;
-        ctx.chatData._cmdDay = "";
-        ctx.chatData._memUptoId = 0;   // history gone → re-curate facts from scratch
-        await clearChatHistory(ctx);   // history=[] + _dirty + DELETE rows from D1
-      }
-      if (hit("memory")) {
-        ctx.chatData._memUptoId = 0;
-        await clearMemories(ctx);      // facts + their vectors mem:<chatId>
-      }
-      if (hit("role")) ctx.chatData.role = null;
-      if (hit("state")) ctx.chatData.personaState = getPersonaStateDefaults();
-      if (hit("cache")) ctx.chatData.photoCache = {};
-      if (hit("spend")) { ctx.chatData.spend = 0; ctx.chatData.spendCount = 0; }
-      ctx.chatData._dirty = true;      // persist the chats-row resets (clear* set it only for history/facts)
-
-      return t(lang,
-        all ? "mem_forgotten" :
-        target === "history" ? "mem_forget_history" :
-        (target === "memory" || target === "facts") ? "mem_forget_memory" :
-        target === "role" ? "mem_forget_role" :
-        (target === "state" || target === "mood") ? "mem_forget_state" :
-        (target === "cache" || target === "photos") ? "mem_forget_cache" :
-        "mem_forget_spend");
+      const no = await lockedReply(ctx);
+      if (no) return no;
+      return (await forgetChat(ctx, target)) ?? t(lang, "mem_forget_usage");
     }
 
     // /memory add <text> — memorize a fact manually (raw, to preserve the text's case).
     // Also catch a bare `add` (without text) → a hint, rather than falling through to the status panel.
     if (sub === "add" || /^add\s/i.test(raw)) {
       // One line → one fact; multiple lines → bulk add (one fact per line).
+      const no = await lockedReply(ctx);
+      if (no) return no;
       const body = raw.replace(/^add\s*/i, "");
       const facts = body.split("\n").map(s => s.trim().slice(0, MEM_MAX_FACT_CHARS)).filter(Boolean);
       if (!facts.length) return t(lang, "mem_add_empty");
@@ -333,6 +316,8 @@ const ENGINE_COMMANDS: Record<string, CommandHandler> = {
     const delParts = raw.split(/\s+/);
     const delWords = ["del", "delete", ...tList(lang, "mem_sub_del")];
     if (delParts.length === 2 && delWords.includes(delParts[0].toLowerCase()) && /^\d+$/.test(delParts[1])) {
+      const no = await lockedReply(ctx);
+      if (no) return no;
       const n = parseInt(delParts[1], 10);
       const rows = await listMemories(ctx.env, ctx.chatId);
       if (n < 1 || n > rows.length) {
@@ -340,6 +325,7 @@ const ENGINE_COMMANDS: Record<string, CommandHandler> = {
       }
       const m = rows[n - 1];
       await deleteMemory(ctx, m.id);
+      noteChange(ctx, t(lang, "note_fact_deleted"));
       return t(lang, "mem_del_ok", n, m.text);
     }
 
@@ -368,6 +354,8 @@ const ENGINE_COMMANDS: Record<string, CommandHandler> = {
     }
 
     if (sub === "dedupe" || tList(lang, "mem_sub_dedupe").includes(sub)) {
+      const no = await lockedReply(ctx);
+      if (no) return no;
       const removed = await dedupeChatHistory(ctx);
       if (!removed) return t(lang, "mem_dedupe_none");
       return t(lang, "mem_dedupe_ok", removed);
@@ -381,15 +369,13 @@ const ENGINE_COMMANDS: Record<string, CommandHandler> = {
         return t(lang, "mem_size_show", ctx.cfg.history_chars);
       }
       // Use the shared schema validator (history_chars: int 500–100000).
+      const no = await lockedReply(ctx);
+      if (no) return no;
       return setConfigParam(ctx, "history_chars", val);
     }
 
-    // Without an argument (or unknown) — memory status + hints.
-    const histLen = ctx.chatData.history?.length || 0;
-    const histChars = historyChars(ctx.chatData.history);
-    const cacheLen = Object.keys(ctx.chatData.photoCache || {}).length;
-    const memCount = (await listMemories(ctx.env, ctx.chatId)).length;
-    return t(lang, "mem_status", histLen, histChars, ctx.cfg.history_chars, memCount, cacheLen) + ragHint;
+    // Without an argument (or unknown) — the memory card (status, facts with 🗑, «Forget…»).
+    return show(ctx, await buildMemoryHome(ctx));
   },
 
   // /model — show the models (text/photo/summary) + price + balance.
@@ -411,11 +397,14 @@ const ENGINE_COMMANDS: Record<string, CommandHandler> = {
     // /model reset (or a localized reset word) — reset ALL models at once: main + vision + summary.
     // (`/model vision reset` / `… summary reset` still reset just one — they're caught below.)
     if (["reset", ...tList(lang, "cfg_reset_words")].includes(arg.toLowerCase())) {
+      const no = await lockedReply(ctx);
+      if (no) return no;
       const newConf = { ...ctx.chatData.config };
       delete newConf.model;
       delete newConf.vision_model;
       delete newConf.summary_model;
       saveChatConfig(ctx, newConf);
+      noteChange(ctx, t(lang, "note_models_reset"));
       return card(t(lang, "model_reset_all"));
     }
 
@@ -425,6 +414,8 @@ const ENGINE_COMMANDS: Record<string, CommandHandler> = {
     if (rm) {
       const v = rm[2].trim().toLowerCase();
       if (!v) return card();
+      const no = await lockedReply(ctx);
+      if (no) return no;
       return card((await applyReasoningChoice(ctx, rm[1] ? "summary" : "chat", v)).note);
     }
 
@@ -432,45 +423,55 @@ const ENGINE_COMMANDS: Record<string, CommandHandler> = {
     const sub = arg.match(/^(vision|summary)\b\s*(.*)$/i);
     if (sub) {
       const val = sub[2].trim();
-      return card(val ? setConfigParam(ctx, sub[1].toLowerCase() + "_model", val) : "");
+      if (!val) return card();
+      const no = await lockedReply(ctx);
+      if (no) return no;
+      return card(setConfigParam(ctx, sub[1].toLowerCase() + "_model", val));
     }
 
     if (!arg) return card();
     // /model <id> — the chat model.
+    const no = await lockedReply(ctx);
+    if (no) return no;
     return card(setConfigParam(ctx, "model", arg));
   },
 
   stop: async (ctx) => {
+    const no = await lockedReply(ctx);
+    if (no) return no;
     setPaused(ctx, true);
+    noteChange(ctx, t(ctx.cfg.lang, "note_paused"));
     return t(ctx.cfg.lang, "cmd_stop");
   },
 
   resume: async (ctx) => {
+    const no = await lockedReply(ctx);
+    if (no) return no;
     setPaused(ctx, false);
+    noteChange(ctx, t(ctx.cfg.lang, "note_resumed"));
     return t(ctx.cfg.lang, "cmd_resume");
   },
 
+  // /rp — the role card (ready roles as buttons); /rp <text> — your own role; /rp off|reset — back to the default voice.
   rp: async (ctx, mode) => {
     const lang = ctx.cfg.lang;
     const arg = mode.argText.trim();
     const argLower = arg.toLowerCase();
-
-    if (!arg || ["info", "off", "reset"].includes(argLower)) {
-      if (["off", "reset"].includes(argLower)) {
-        setRole(ctx, null);
-        return t(lang, "rp_reset");
-      }
-      return ctx.chatData.role
-        ? t(lang, "rp_current", ctx.chatData.role)
-        : t(lang, "rp_unset");
+    if (!arg || argLower === "info") return show(ctx, buildRoleCard(ctx));
+    const no = await lockedReply(ctx);
+    if (no) return no;
+    if (["off", "reset"].includes(argLower)) {
+      setRole(ctx, null);
+      noteChange(ctx, t(lang, "note_role_reset"));
+      return show(ctx, buildRoleCard(ctx, t(lang, "rp_reset")));
     }
     setRole(ctx, arg);
-    return t(lang, "rp_accepted", arg);
+    noteChange(ctx, t(lang, "note_role", arg.length > 40 ? arg.slice(0, 39) + "…" : arg));
+    return show(ctx, buildRoleCard(ctx, t(lang, "rp_accepted", arg)));
   },
 
-  info: async (ctx) => {
-    return buildInfoStatus(ctx);
-  },
+  // /info — the hub: the status + buttons to every other card (settings, models, memory, role, pause).
+  info: async (ctx) => show(ctx, buildHubCard(ctx)),
 
   // /summary — incremental "what's new" digest. Command boundary = max(_cmdUptoId, _dailyUptoId)
   // (hard boundary: no deeper than the last daily summary). _cmdUptoId is reset every day
@@ -508,7 +509,10 @@ const ENGINE_COMMANDS: Record<string, CommandHandler> = {
     const arg = (mode.argText || "").trim().toLowerCase();
     if (!arg) return t(cur, "lang_status", cur, LOCALES.join(", "));
     if (!LOCALES.includes(arg)) return t(cur, "lang_unknown", arg, LOCALES.join(", "));
+    const no = await lockedReply(ctx);
+    if (no) return no;
     saveChatConfig(ctx, { ...ctx.chatData.config, lang: arg });
+    noteChange(ctx, `${cfgLabel(arg, "lang")}: ${arg}`);
     return t(arg, "lang_set", arg);
   },
 
@@ -527,6 +531,8 @@ const ENGINE_COMMANDS: Record<string, CommandHandler> = {
       if (!entries.length) return t(lang, "alias_empty");
       return [t(lang, "alias_list_header"), ...entries.map(([u, n]) => `@${u} → ${n}`)].join("\n");
     }
+    const no = await lockedReply(ctx);
+    if (no) return no;
     const parts = raw.split(/\s+/);
     if (["del", "delete", "remove"].includes(parts[0].toLowerCase())) {
       const u = norm(parts[1] || "");
@@ -649,158 +655,6 @@ async function adminPreviewInChat(ctx: Ctx, targetId: string, text: string): Pro
   const memories = q.length >= 4 ? await recallMemories(targetCtx, q) : [];
   const out = await runLLMWithHistory(targetCtx.cfg, buildDefaultPrompt(targetCtx, memories), targetCtx.chatData.history, text, targetCtx.msg, { ctx: targetCtx, kind: "preview" });
   return t(lang, "adm_msg_result", targetId, out);
-}
-
-/* ---------- /model: the card + reasoning buttons ---------- */
-// Two reasoning roles, each with its own switch + level: the chat model (replies, photos, pack commands) and the
-// summary model (/summary, the daily digest, fact curation). A button's callback_data is `rz:<c|s>:<choice>`
-// (`rz:x` = the row's label). The card is rebuilt from the chat's CURRENT config (not the ctx.cfg merged before
-// a change) and from what each model can do (getReasoningMeta), so after a tap or a model switch it is accurate.
-type ReasoningRole = "chat" | "summary";
-const ROLE_KEYS: Record<ReasoningRole, { on: string; eff: string; code: string }> = {
-  chat: { on: "reasoning", eff: "reasoning_effort", code: "c" },
-  summary: { on: "summary_reasoning", eff: "summary_reasoning_effort", code: "s" },
-};
-const freshCfg = (ctx: Ctx): BotConfig => mergeConfig(getGlobalConfig(ctx.env), ctx.chatData.config);
-const roleModel = (cfg: BotConfig, role: ReasoningRole): string => role === "summary" ? (cfg.summaryModel || cfg.openrouterModel) : cfg.openrouterModel;
-
-// "🤔 Reasoning: on · level medium" + what the model can do + what actually goes out when it differs.
-function roleReasoningText(lang: string, cfg: BotConfig, role: ReasoningRole, meta: ReasoningMeta | null): string {
-  const k = ROLE_KEYS[role];
-  const on = !!cfg[k.on], want = String(cfg[k.eff] || "");
-  const plan = planReasoning(meta, on, want);
-  const lines = [t(lang, "model_reasoning_line", reasoningLabel(lang, on, want))];
-  const levels = effortLevels(meta);
-  if (meta && (levels.length || meta.mandatory)) {
-    lines.push(t(lang, "model_reasoning_caps", levels.join(" · ") || "—", meta.defaultEffort || "—", meta.mandatory ? t(lang, "model_reasoning_mandatory") : ""));
-  }
-  if (plan.forced) lines.push(t(lang, "model_reasoning_forced", plan.effort));
-  else if (on && want && plan.effort !== want) lines.push(t(lang, "model_reasoning_snap", want, plan.effort));
-  return lines.join("\n");
-}
-
-// A label row + a row of choices: off (when the model allows it), the model's own levels (a generic set when
-// unknown), auto. ✅ marks what actually goes out.
-function roleKeyboard(lang: string, cfg: BotConfig, role: ReasoningRole, meta: ReasoningMeta | null): TgReplyMarkup["inline_keyboard"] {
-  const k = ROLE_KEYS[role];
-  const on = !!cfg[k.on], want = String(cfg[k.eff] || "");
-  const plan = planReasoning(meta, on, want);
-  const mark = plan.forced ? plan.effort : !on ? "off" : !want ? "auto" : plan.effort;
-  const levels = effortLevels(meta);
-  const choices = [...(meta?.mandatory ? [] : ["off"]), ...(levels.length ? levels : ["low", "medium", "high"]), "auto"];
-  const label = (c: string): string => c === "off" ? t(lang, "model_kb_off")
-    : c === "auto" ? t(lang, "model_kb_auto", meta?.defaultEffort ? ` (${meta.defaultEffort})` : "") : c;
-  return [
-    [{ text: t(lang, "model_kb_role_" + role), callback_data: "rz:x" }],
-    choices.map(c => ({ text: (c === mark ? "✅ " : "") + label(c), callback_data: `rz:${k.code}:${c}` })),
-  ];
-}
-
-export async function buildModelCard(ctx: Ctx, note = ""): Promise<{ text: string; markup: TgReplyMarkup }> {
-  const lang = ctx.cfg.lang;
-  const cfg = freshCfg(ctx);
-  const chatModel = cfg.openrouterModel;
-  const sumModel = roleModel(cfg, "summary");
-  const visModel = cfg.visionModel && cfg.visionModel !== chatModel ? cfg.visionModel : "";
-  const [chatMeta, sumMeta, chatInfo, visInfo, sumInfo, usage] = await Promise.all([
-    getReasoningMeta(cfg, chatModel),
-    getReasoningMeta(cfg, sumModel),
-    fetchModelPrice(cfg, chatModel),
-    visModel ? fetchModelPrice(cfg, visModel) : Promise.resolve(""),
-    sumModel !== chatModel ? fetchModelPrice(cfg, sumModel) : Promise.resolve(""),
-    fetchOpenRouterUsage(cfg),
-  ]);
-  const block = (...lines: string[]): string => lines.filter(Boolean).join("\n");
-  const broken = brokenLevel(ctx.chatData.config);
-  const blocks = [
-    note,
-    broken ? t(lang, "model_card_broken", ctx.cfg.botName, broken, BREAK_MAX_LEVEL, brokenMinutesLeft(ctx)) : "",
-    t(lang, "model_card_title"),
-    block(t(lang, "model_card_chat", chatModel, ctx.chatData.config?.model ? "" : t(lang, "model_card_default")), chatInfo, roleReasoningText(lang, cfg, "chat", chatMeta)),
-    visModel ? block(t(lang, "model_card_vision", visModel), visInfo, t(lang, "model_card_vision_thinks")) : t(lang, "model_card_vision_same"),
-    block(sumModel !== chatModel ? t(lang, "model_card_summary", sumModel) : t(lang, "model_card_summary_same"), sumInfo, roleReasoningText(lang, cfg, "summary", sumMeta)),
-    block(usage, (Number(ctx.chatData.spend) || 0) > 0 ? t(lang, "model_spent", Number(ctx.chatData.spend).toFixed(4), ctx.chatData.spendCount) : ""),
-    t(lang, "model_card_hint"),
-  ];
-  return {
-    text: blocks.filter(Boolean).join("\n\n"),
-    markup: { inline_keyboard: [
-      ...roleKeyboard(lang, cfg, "chat", chatMeta), ...roleKeyboard(lang, cfg, "summary", sumMeta),
-      breakRow(lang, broken),
-    ] },
-  };
-}
-
-// The joke row: «Break» when whole; «Break harder» (until the max) + «Fix» while broken.
-function breakRow(lang: string, level: number): TgReplyMarkup["inline_keyboard"][number] {
-  if (!level) return [{ text: t(lang, "model_kb_break"), callback_data: "rz:break" }];
-  return [
-    ...(level < BREAK_MAX_LEVEL ? [{ text: t(lang, "model_kb_break_more"), callback_data: "rz:break" }] : []),
-    { text: t(lang, "model_kb_fix"), callback_data: "rz:fix" },
-  ];
-}
-const brokenMinutesLeft = (ctx: Ctx): number => Math.max(1, Math.ceil(((Number(ctx.chatData.config?.broken_until) || 0) - Date.now()) / 60_000));
-
-// Set a role's reasoning from a button or `/model [summary] reasoning <v>` (on|off|auto|<level>). A level the
-// model doesn't have, or `off` on a model that can't stop thinking, is refused with what it CAN do.
-export async function applyReasoningChoice(ctx: Ctx, role: ReasoningRole, v: string): Promise<{ ok: boolean; note: string }> {
-  const lang = ctx.cfg.lang;
-  const k = ROLE_KEYS[role];
-  const cfg = freshCfg(ctx);
-  const model = roleModel(cfg, role);
-  const meta = await getReasoningMeta(cfg, model);
-  const levels = effortLevels(meta);
-  const conf = { ...ctx.chatData.config };
-  if (v === "on") conf[k.on] = true;
-  else if (v === "off") {
-    if (meta?.mandatory) return { ok: false, note: t(lang, "model_reasoning_cant_off", model, levels[0] || "low") };
-    conf[k.on] = false;
-  } else if (v === "auto") { conf[k.on] = true; conf[k.eff] = ""; }
-  else if (REASONING_EFFORTS.includes(v)) {
-    if (levels.length && !levels.includes(v)) return { ok: false, note: t(lang, "model_reasoning_unsupported", model, v, levels.join(" · ")) };
-    conf[k.on] = true; conf[k.eff] = v;
-  } else return { ok: false, note: t(lang, "model_reasoning_bad", ["on", "off", "auto", ...REASONING_EFFORTS].join(" · "), role === "summary" ? "summary " : "") };
-  saveChatConfig(ctx, conf);
-  return { ok: true, note: t(lang, "model_reasoning_set", t(lang, "reasoning_scope_" + role), reasoningLabel(lang, !!conf[k.on], String(conf[k.eff] ?? cfg[k.eff] ?? ""))) };
-}
-
-// A tap on a /model card button → the toast text + the rebuilt card (flow.ts edits the message in place).
-export async function handleModelCallback(ctx: Ctx, data: string): Promise<{ toast: string; card?: { text: string; markup: TgReplyMarkup } }> {
-  const lang = ctx.cfg.lang;
-  // The joke button, for real: each «Break» raises the chat's break level (1..BREAK_MAX_LEVEL) for
-  // BREAK_DURATION_MS — while broken the bot's replies come out glitched (the prompt line + glitchText in
-  // sendAndStore) — and the card turns into a fake crash screen. «Fix» (or the timeout) mends it. State =
-  // reserved non-schema config keys (break_count / broken_level / broken_until, like `aliases`); the lines are
-  // i18n lists, so a pack re-voices them.
-  if (data === "rz:break") {
-    const now = Date.now();
-    const n = (Number(ctx.chatData.config?.break_count) || 0) + 1;
-    const level = Math.min(BREAK_MAX_LEVEL, brokenLevel(ctx.chatData.config, now) + 1);
-    saveChatConfig(ctx, { ...ctx.chatData.config, break_count: n, broken_level: level, broken_until: now + BREAK_DURATION_MS });
-    return {
-      toast: pickOne(tList(lang, "model_break_toasts")),
-      card: {
-        text: t(lang, "model_broken", ctx.cfg.botName, pickOne(tList(lang, "model_broken_errors")), n, level, BREAK_MAX_LEVEL, Math.round(BREAK_DURATION_MS / 60_000)),
-        markup: { inline_keyboard: [breakRow(lang, level)] },
-      },
-    };
-  }
-  if (data === "rz:fix") {
-    saveChatConfig(ctx, { ...ctx.chatData.config, broken_level: 0, broken_until: 0 });
-    return { toast: pickOne(tList(lang, "model_fix_toasts")), card: await buildModelCard(ctx) };
-  }
-  const m = data.match(/^rz:([cs]):([a-z]+)$/);
-  if (!m) return { toast: t(ctx.cfg.lang, "model_kb_pick") };
-  const r = await applyReasoningChoice(ctx, m[1] === "s" ? "summary" : "chat", m[2]);
-  return { toast: r.note.replace(/[`*_]/g, ""), card: await buildModelCard(ctx) };
-}
-
-// Is the sender of ctx.msg an admin (ADMIN_USERNAMES / ADMIN_USER_IDS)? Shared by /admin and the admin-only
-// /memory subcommands; an `/admin chat <id> /…` target ctx keeps the admin's `from`, so it passes there too.
-export function isAdminUser(ctx: Ctx): boolean {
-  const who = (ctx.msg?.from?.username || "").toLowerCase();
-  const fromId = ctx.msg?.from?.id;
-  return (!!who && ctx.cfg.adminUsernames.includes(who)) || (fromId != null && ctx.cfg.adminUserIds.includes(Number(fromId)));
 }
 
 export const COMMANDS: Record<string, CommandHandler> = Object.fromEntries(

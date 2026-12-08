@@ -307,6 +307,8 @@ export interface ConfigMeta {
   max?: number;
   /** string keys: the allowed values (anything else is rejected); `auto` stores "" = the default */
   values?: string[];
+  /** the one-tap choices the settings card offers for this key (int/float/string); free typing still works */
+  choices?: (string | number)[];
 }
 
 // A visual extracted from a message (photo/sticker).

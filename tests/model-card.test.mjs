@@ -154,7 +154,8 @@ describe("the joke button: «Сломать» really breaks the bot", () => {
     const tap = tapper(env, -600);
     const ctx = makeCtxFor(makeMsg(), makeEnv());
     await COMMANDS.model(ctx, { argText: "" });
-    assert.deepEqual(ctx._replyMarkup.inline_keyboard.at(-1), [{ text: "🔨 Сломать", callback_data: "rz:break" }]);
+    assert.deepEqual(ctx._replyMarkup.inline_keyboard.at(-2), [{ text: "🔨 Сломать", callback_data: "rz:break" }]);
+    assert.deepEqual(ctx._replyMarkup.inline_keyboard.at(-1).map(b => b.callback_data), ["in:home", "x"]); // 🏠 Menu · ✖️ Close
 
     await tap(900, "rz:break");
     await tap(901, "rz:break");
@@ -178,7 +179,7 @@ describe("the joke button: «Сломать» really breaks the bot", () => {
     assert.equal(conf.broken_level, 0);
     const back = FETCH.of("/editMessageText")[4].body;
     assert.match(back.text, /Модели этого чата/);
-    assert.equal(back.reply_markup.inline_keyboard.at(-1)[0].callback_data, "rz:break");
+    assert.equal(back.reply_markup.inline_keyboard.at(-2)[0].callback_data, "rz:break");
     assert.equal(FETCH.sends().length, 0); // all in place
   });
 

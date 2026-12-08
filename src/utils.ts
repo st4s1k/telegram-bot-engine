@@ -430,3 +430,11 @@ export function glitchText(text: string, level: number, noise: string[] = [], rn
   }
   return words.join(" ");
 }
+
+// Is the sender of ctx.msg an admin (ADMIN_USERNAMES / ADMIN_USER_IDS)? Shared by /admin and the admin-only
+// /memory subcommands; an `/admin chat <id> /…` target ctx keeps the admin's `from`, so it passes there too.
+export function isAdminUser(ctx: Ctx): boolean {
+  const who = (ctx.msg?.from?.username || "").toLowerCase();
+  const fromId = ctx.msg?.from?.id;
+  return (!!who && ctx.cfg.adminUsernames.includes(who)) || (fromId != null && ctx.cfg.adminUserIds.includes(Number(fromId)));
+}

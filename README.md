@@ -44,17 +44,19 @@ _Most commands with **no argument** show the current state/details — noted as 
 |---|---|
 | `/help` | Command list: the engine renders its base list and **appends** the active pack's help section below it. |
 | `/start` | First-contact intro / "about the bot" reply (Telegram auto-sends `/start` on first open). |
-| `/info` | Chat status: role, active model, enabled features (RAG / vision / daily summary), UI language, history size, chat spend, custom-settings count. |
+| `/info` | **The hub**: chat status (role, model, features, history, spend) + buttons to every settings card (settings, models, memory, role) and pause/unpause. |
 | `/summary` | Incremental "what's new" LLM digest since the last call (needs a few new messages). In supergroups its `HH:MM` timestamps become tap-to-jump links to the message at that minute. |
 | `/retry` | Re-run your LAST message through the model (e.g. after an LLM timeout/error reply) — no copy-paste; it replays the message exactly (a content command re-runs as that command). |
-| `/rp` `[description]` / `off` | Bare: show the current role; else set / clear it. |
-| `/config` `[key value]` / `<group>` / `reset` / `preset <name>` | Bare: show all current settings; `<group>` (main/vision/thinking/rag/daily/lang): one section; or change a key / reset / apply a preset (see [keys](#config-keys)). |
+| `/rp` `[description]` / `off` | Bare: **the role card** — ready roles as buttons (`rp_presets`, a pack re-voices them), ✅ on the current, reset; else set your own / clear it. |
+| `/config` `[key value]` / `<group>` / `reset` / `preset <name>` | Bare: **settings by section, with buttons** — toggles for switches, one-tap values (with ✅ on the current), one-tap presets; built from the config schema, so a pack's switches get buttons too. `<group>` opens one section; `<key> <value>` sets it and shows its section. |
 | `/model` `[id]` / `vision [id]` / `summary [id]` / `[summary] reasoning on\|off\|auto\|<level>` / `reset` | Every form answers with **the model card**: which model serves replies, photos, summary+memory; its reasoning state, the levels the model supports (from OpenRouter), what actually goes out; balance + spend. Under it — **buttons** for the reasoning level of replies and of the summary (only the model's own levels; a tap edits the card in place — group-friendly). `/model <id>` switches and shows the new model's card right away. |
-| `/memory` `add` / `list` / `del N` / `forget` / `dedupe` / `size_chars N` | Bare: memory status; else manage long-term memory + history. |
+| `/memory` `add` / `list` / `del N` / `forget` / `dedupe` / `size_chars N` | Bare: **the memory card** — status, facts page by page with a 🗑 per fact (asks to confirm), «Forget…» with a confirmation; else manage long-term memory + history by text. |
 | `/lang` `[code]` | Bare: current UI language + available locales; else switch (unknown code is rejected). |
 | `/alias` `@user Name` / `del @user` | Bare: list per-chat display-name aliases (`username → name`); else set / remove one. |
 | `/stop` · `/resume` | Pause (commands only) and resume. |
 
+> Every card shows **who changed what last** («✏️ Last change: …»). Per-chat `settings_admins_only` makes a group's settings changeable only by the chat's Telegram admins (looking stays open).
+>
 > `/admin` is a **hidden** command (usernames in `ADMIN_USERNAMES` **or** ids in `ADMIN_USER_IDS`, private
 > chats only): inspect all sessions, statistics, run any command remotely in another chat, and
 > `/admin commands` to refresh the native command menu. It is never advertised.
@@ -302,6 +304,7 @@ Configured **per chat** (`/config <key> <value>`). Booleans — `on`/`off`; prob
 | `reasoning_effort` | `auto`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max` | How hard the chat model thinks; `auto` = the model's default; snapped to the nearest level the model has |
 | `summary_reasoning` | bool | Let the summary model think (/summary, daily digest, fact curation); off = faster |
 | `summary_reasoning_effort` | `auto`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max` | The summary model's level (snapped like the chat's); a model that can't stop thinking gets its weakest level when this is off |
+| `settings_admins_only` | bool | In a group, only the chat's Telegram admins (and the bot's admins) may change settings — buttons and text commands alike |
 | `max_tokens` | int | Response length cap in tokens (256–65536, default 4000) |
 | `vision` | bool | Look at sent photos/stickers |
 | `rag` · `rag_top_k` · `rag_min_score` | bool/int/float | Long-term memory: on, how many facts, similarity threshold |

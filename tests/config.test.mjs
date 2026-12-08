@@ -171,7 +171,8 @@ describe("/config <group> (single section)", () => {
   test("COMMANDS.config: `/config rag` (no value) → the rag section, no value is set", async () => {
     const ctx = makeCtxFor(makeMsg({ chatType: "private", text: "/config rag" }), makeEnv());
     const out = await COMMANDS.config(ctx, { type: "config", argText: "rag" });
-    assert.ok(out.includes("rag_top_k"));
+    assert.ok(out.includes("Сколько фактов вспоминать"));
+    assert.ok(ctx._replyMarkup.inline_keyboard.flat().some(b => b.callback_data.startsWith("cf:v:rag_top_k:")));
     assert.equal(ctx.chatData.config.rag, undefined); // not toggled
   });
 

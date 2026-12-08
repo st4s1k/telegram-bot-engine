@@ -3,7 +3,7 @@
 // CONFIG_SCHEMA keys) → effectiveCfg. CONFIG_SCHEMA is the source of truth for configurable
 // keys and their validation. The help/status/config-reference builders also live here.
 
-import { escapeRegExp, historyChars, brokenLevel } from "./utils";
+import { escapeRegExp, historyChars, brokenLevel, getUserName, chatAliases, tzStamp } from "./utils";
 import { REASONING_EFFORTS, BREAK_MAX_LEVEL } from "./constants";
 import { t, tList, DEFAULT_LANG, LOCALES } from "./i18n";
 import { saveChatConfig } from "./storage";
@@ -19,8 +19,8 @@ type ConfigParseResult =
 const ENGINE_CONFIG_SCHEMA: Record<string, ConfigMeta> = {
   // --- MAIN ---
   "random":         { type: "bool",  desc: "cfg_desc_random" },
-  "answer_prob":    { type: "float", desc: "cfg_desc_answer_prob" },
-  "history_chars":  { type: "int",   desc: "cfg_desc_history_chars", min: 500, max: 100000 },
+  "answer_prob":    { type: "float", desc: "cfg_desc_answer_prob", choices: [0, 0.02, 0.05, 0.1, 0.25] },
+  "history_chars":  { type: "int",   desc: "cfg_desc_history_chars", min: 500, max: 100000, choices: [5000, 10000, 20000, 40000, 60000] },
   "model":          { type: "string", desc: "cfg_desc_model", max: 100 },
   "vision_model":    { type: "string", desc: "cfg_desc_vision_model", max: 100 },
   "summary_model":   { type: "string", desc: "cfg_desc_summary_model", max: 100 },
@@ -29,12 +29,12 @@ const ENGINE_CONFIG_SCHEMA: Record<string, ConfigMeta> = {
   // the summary model's own reasoning (/summary, the daily digest, fact curation) — off by default: speed
   "summary_reasoning": { type: "bool", desc: "cfg_desc_summary_reasoning" },
   "summary_reasoning_effort": { type: "string", desc: "cfg_desc_summary_reasoning_effort", values: REASONING_EFFORTS },
-  "max_tokens":     { type: "int",   desc: "cfg_desc_max_tokens", min: 256, max: 65536 },
+  "max_tokens":     { type: "int",   desc: "cfg_desc_max_tokens", min: 256, max: 65536, choices: [1000, 2000, 4000, 8000] },
 
   // --- LONG-TERM MEMORY (RAG) ---
   "rag":            { type: "bool",  desc: "cfg_desc_rag" },
-  "rag_top_k":      { type: "int",   desc: "cfg_desc_rag_top_k", min: 1, max: 20 },
-  "rag_min_score":  { type: "float", desc: "cfg_desc_rag_min_score" },
+  "rag_top_k":      { type: "int",   desc: "cfg_desc_rag_top_k", min: 1, max: 20, choices: [3, 5, 8, 12] },
+  "rag_min_score":  { type: "float", desc: "cfg_desc_rag_min_score", choices: [0.35, 0.4, 0.45, 0.5, 0.6] },
 
   // --- DAILY SUMMARY ---
   "daily_summary":  { type: "bool",  desc: "cfg_desc_daily_summary" },
@@ -46,7 +46,10 @@ const ENGINE_CONFIG_SCHEMA: Record<string, ConfigMeta> = {
   "lang":     { type: "string", desc: "cfg_desc_lang", max: 5 },
 
   // --- TIMEZONE --- per-chat IANA tz for history timestamps + /summary times; overrides the env BOT_TZ.
-  "timezone": { type: "string", desc: "cfg_desc_timezone", max: 64 },
+  "timezone": { type: "string", desc: "cfg_desc_timezone", max: 64, choices: ["UTC", "Europe/London", "Europe/Berlin", "Europe/Kyiv", "Europe/Moscow"] },
+
+  // --- WHO MAY CHANGE SETTINGS --- in a group: only the chat's Telegram admins (+ the bot's own admins)
+  "settings_admins_only": { type: "bool", desc: "cfg_desc_settings_admins_only" },
 };
 
 // CONFIG_SCHEMA = engine ∪ persona (switches/probabilities come from the pack). Key order does not
@@ -58,7 +61,7 @@ export const CONFIG_SCHEMA: Record<string, ConfigMeta> = { ...ENGINE_CONFIG_SCHE
 // The group key is a locale KEY (t(lang, gName) in buildConfigHelp). Persona groups may be
 // a literal label — t() returns them as-is (fallback).
 const ENGINE_CONFIG_GROUPS: Record<string, string[]> = {
-  "cfg_group_main": ["random", "answer_prob"],
+  "cfg_group_main": ["random", "answer_prob", "settings_admins_only"],
   "cfg_group_vision": ["vision"],
   "cfg_group_thinking": ["reasoning", "reasoning_effort", "summary_reasoning", "summary_reasoning_effort", "max_tokens"],
   "cfg_group_rag": ["rag", "rag_top_k", "rag_min_score"],
@@ -148,6 +151,7 @@ export function getGlobalConfig(env: Env): BotConfig {
     // Disabled with /config reasoning off (or env ENABLE_REASONING=false) — then the model
     // responds faster. Non-reasoning models ignore this parameter.
     reasoning: env.ENABLE_REASONING === undefined ? true : bool(env.ENABLE_REASONING),
+    settings_admins_only: false,    // groups: anyone may change settings (as before) unless the chat turns this on
     reasoning_effort: "",           // "" = auto (the model's default); /model reasoning <level>
     summary_reasoning: false,       // summary/curation think only when asked (/model summary reasoning on)
     summary_reasoning_effort: "",
@@ -288,6 +292,7 @@ export function setConfigParam(ctx: Ctx, key: string, rawVal: string): string {
 
   const newConf: ChatConfig = { ...ctx.chatData.config, [key]: parsed.value };
   saveChatConfig(ctx, newConf);
+  noteChange(ctx, `${cfgLabel(lang, key)}: ${formatCfgValue(lang, key, parsed.value)}`);
 
   if (meta.type === "string") {
     if (!parsed.value) {
@@ -306,6 +311,52 @@ export function buildHelp(lang: string = DEFAULT_LANG): string {
   const base = t(lang, "help_engine");
   const persona = getPersonaTexts(lang).helpText;
   return persona ? `${base}\n\n${persona}` : base;
+}
+
+/* ---------- settings for people: labels, values, choices, who changed what (the /config text + the cards) ---------- */
+
+// A short name for a key (a button, the "last change" line): `cfg_label_<key>` when the locale has one,
+// else its description (a pack's descriptions are already short).
+export function cfgLabel(lang: string, key: string): string {
+  const k = "cfg_label_" + key;
+  const s = t(lang, k);
+  return s !== k ? s : t(lang, CONFIG_SCHEMA[key]?.desc || key);
+}
+
+// A value the way people read it: on/off, 10% (a *_prob), 20k (round thousands), auto (an empty enum).
+export function formatCfgValue(lang: string, key: string, val: unknown): string {
+  const meta = CONFIG_SCHEMA[key];
+  if (meta?.type === "bool") return t(lang, val ? "cfg_on" : "cfg_off");
+  if (meta?.type === "float" && /prob$/.test(key)) return `${Math.round(Number(val) * 100)}%`;
+  if (meta?.type === "int" && Number(val) >= 1000 && Number(val) % 1000 === 0) return `${Number(val) / 1000}k`;
+  if (meta?.type === "string" && meta.values && !val) return "auto";
+  return val === "" || val == null ? "—" : String(val);
+}
+
+// The one-tap values the settings card offers: the key's `choices`, the discovered locales for `lang`, an enum's
+// values (+ auto), a 0–50% ladder for a probability. The current value is always among them, so it can be marked.
+export function cfgChoices(key: string, current: unknown): (string | number)[] {
+  const meta = CONFIG_SCHEMA[key];
+  if (!meta || meta.type === "bool") return [];
+  let list: (string | number)[] = key === "lang" ? [...LOCALES]
+    : meta.choices ? [...meta.choices]
+    : meta.values ? ["", ...meta.values]
+    : meta.type === "float" && /prob$/.test(key) ? [0, 0.05, 0.1, 0.25, 0.5] : [];
+  const cur = current as string | number;
+  if (list.length && cur !== undefined && cur !== null && cur !== "" && !list.includes(cur)) list = [cur, ...list];
+  return list;
+}
+
+// Remember who changed what — shown on the cards ("✏️ last change: Stas · Memory: on · 12-08 17:06"), which in a
+// group answers "who switched that on?". A reserved non-schema config key (like `aliases`): mergeConfig ignores it.
+export function noteChange(ctx: Ctx, what: string): void {
+  const by = ctx.msg?.from ? getUserName(ctx.msg, ctx.cfg.lang, chatAliases(ctx)) : "";
+  saveChatConfig(ctx, { ...ctx.chatData.config, last_change: { by, at: String(Date.now()), what: what.slice(0, 80) } });
+}
+export function lastChangeLine(ctx: Ctx): string {
+  const lc = ctx.chatData.config?.last_change as Record<string, string> | undefined;
+  if (!lc?.what) return "";
+  return t(ctx.cfg.lang, "card_last_change", lc.by || "?", lc.what, tzStamp(Number(lc.at) || 0, ctx.cfg.timezone).slice(5));
 }
 
 // "on · effort high" / "on (auto)" / "off" — the reasoning state shown next to a model in /model and /info.

@@ -169,6 +169,40 @@ export async function answerCallbackQuery(token: string | undefined, callbackId:
   }
 }
 
+// Removes one of our messages (a card's «✖️ Close»). Never throws; false when Telegram refused (too old, etc.).
+export async function deleteTelegramMessage(token: string | undefined, chatId: number, messageId: number): Promise<boolean> {
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${token}/deleteMessage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ chat_id: chatId, message_id: messageId }),
+      signal: AbortSignal.timeout(GETFILE_TIMEOUT_MS),
+    });
+    const data: any = await res.json().catch(() => null);
+    return !!data?.ok;
+  } catch (e: any) {
+    console.warn("deleteMessage failed", { err: e?.message || e });
+    return false;
+  }
+}
+
+// A member's status in a chat ("creator" / "administrator" / "member" / …), or "" when Telegram can't say.
+export async function getChatMemberStatus(token: string | undefined, chatId: number, userId: number): Promise<string> {
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${token}/getChatMember`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ chat_id: chatId, user_id: userId }),
+      signal: AbortSignal.timeout(GETFILE_TIMEOUT_MS),
+    });
+    const data: any = await res.json().catch(() => null);
+    return String(data?.result?.status || "");
+  } catch (e: any) {
+    console.warn("getChatMember failed", { err: e?.message || e });
+    return "";
+  }
+}
+
 // The shared two-attempt text POST (sendMessage / editMessageText): MarkdownV2 first, then plain text.
 // `extra` rides in both bodies (reply target, message_id, reply_markup…).
 async function postText(token: string | undefined, method: string, chatId: number, text: string, extra: Record<string, unknown>): Promise<TgSendResult | null> {

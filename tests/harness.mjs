@@ -112,6 +112,8 @@ function defaultResponders() {
     answerCallback: () => jsonResp({ ok: true, result: true }),
     getWebhookInfo: () => jsonResp({ ok: true, result: { url: "" } }),
     setWebhook: () => jsonResp({ ok: true, result: true }),
+    deleteMessage: () => jsonResp({ ok: true, result: true }),
+    getChatMember: () => jsonResp({ ok: true, result: { status: "member" } }),
   };
 }
 function resetFetch() { _calls = []; _responders = defaultResponders(); }
@@ -140,12 +142,14 @@ globalThis.fetch = async (url, opts = {}) => {
     if (u.includes("/sendChatAction")) return _responders.chatAction(call);
     if (u.includes("/getFile")) return _responders.getFile(call);
     if (u.includes("/setMyCommands")) return _responders.setMyCommands(call);
-    if (u.includes("/getChat")) return _responders.getChat(call);
     if (u.includes("/leaveChat")) return _responders.leaveChat(call);
     if (u.includes("/editMessageText")) return _responders.editMessage(call);
     if (u.includes("/answerCallbackQuery")) return _responders.answerCallback(call);
     if (u.includes("/getWebhookInfo")) return _responders.getWebhookInfo(call);
     if (u.includes("/setWebhook")) return _responders.setWebhook(call);
+    if (u.includes("/deleteMessage")) return _responders.deleteMessage(call);
+    if (u.includes("/getChatMember")) return _responders.getChatMember(call);
+    if (u.includes("/getChat")) return _responders.getChat(call);
     throw new Error("unexpected fetch: " + method + " " + u);
   };
   // Like real fetch: ac.abort(reason) → the promise rejects with that reason. Racing the response
@@ -392,4 +396,4 @@ export function photoSizes(uidBig = "big", { sameUid = false } = {}) {
 }
 
 // Shared setup before each test: a fresh fetch-mock, a clean console, the default Math.random.
-beforeEach(() => { resetFetch(); clearConsole(); restoreRandom(); W._resetReasoningMetaMemo(); });
+beforeEach(() => { resetFetch(); clearConsole(); restoreRandom(); W._resetReasoningMetaMemo(); W._resetAdminMemo(); });

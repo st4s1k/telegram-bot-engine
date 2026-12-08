@@ -9,10 +9,11 @@ import {
 } from "./utils";
 import { getChatData, flushChatData, updateHistoryMessage, appendHistory, parseJson, purgeExpiredData } from "./storage";
 import { getGlobalConfig, mergeConfig } from "./config";
-import { sendAndStore, sendTyping, reportError, editTelegramMessage, answerCallbackQuery } from "./telegram";
+import { sendAndStore, sendTyping, reportError, editTelegramMessage, answerCallbackQuery, deleteTelegramMessage } from "./telegram";
 import { runLLMWithHistory } from "./llm";
 import { buildReplyPrompt, buildDefaultPrompt } from "./prompts";
-import { isCommand, tryCommand, TECH_COMMANDS, handleModelCallback } from "./commands";
+import { isCommand, tryCommand, TECH_COMMANDS } from "./commands";
+import { handleCardCallback } from "./cards";
 import { t, tList } from "./i18n";
 import { runIncrementalSummary } from "./summary";
 import { runMemoryCuration } from "./curation";
@@ -321,9 +322,10 @@ export function pickRandomRandomKind(cfg: BotConfig): string {
 
 /* ================= BUTTONS ================= */
 
-// A tap on an inline button under one of our messages (the /model card). The same load → act → flush cycle
-// as a message, but the answer is the card EDITED in place + a short toast — nothing new lands in a group.
-// Anyone in the chat may tap, as anyone may type /model. Works while paused (like commands).
+// A tap on an inline button under one of our cards (cards.ts: /info, /config, /model, /memory, /rp). The same
+// load → act → flush cycle as a message, but the answer is the card EDITED in place (or deleted, «✖️ Close») + a
+// short toast — nothing new lands in a group. Looking is open to all; changing is gated like the text commands
+// (cards.mayChange). Works while paused (like commands).
 export async function handleCallbackQuery(cq: TgCallbackQuery, env: Env, trace?: Trace): Promise<void> {
   const token = env.TELEGRAM_BOT_TOKEN;
   const m = cq.message;
@@ -334,10 +336,11 @@ export async function handleCallbackQuery(cq: TgCallbackQuery, env: Env, trace?:
   ctx._trace = trace || startTrace();
   try {
     const data = String(cq.data || "");
-    const res = data.startsWith("rz:") ? await handleModelCallback(ctx, data) : { toast: "" };
-    if (res.card) await editTelegramMessage(token, m.chat.id, m.message_id, res.card.text, res.card.markup);
+    const res = await handleCardCallback(ctx, data);
+    if (res.close) await deleteTelegramMessage(token, m.chat.id, m.message_id);
+    else if (res.card) await editTelegramMessage(token, m.chat.id, m.message_id, res.card.text, res.card.markup);
     await answerCallbackQuery(token, cq.id, res.toast);
-    await traceEvent(ctx, "route", { kind: "button", outcome: res.card ? "edit" : "toast", detail: { data } });
+    await traceEvent(ctx, "route", { kind: "button", outcome: res.close ? "close" : res.card ? "edit" : "toast", detail: { data } });
   } finally {
     if (ctx.chatData._dirty && !ctx.chatData._loadFailed) {
       try {
