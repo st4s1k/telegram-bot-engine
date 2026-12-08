@@ -3,8 +3,8 @@
 // fallback to plain, the "typing" indicator, splitting long messages, writing to history.
 
 import { TELEGRAM_MSG_LIMIT, GETFILE_TIMEOUT_MS } from "./constants";
-import { t, DEFAULT_LANG, LOCALES } from "./i18n";
-import { isFallbackMessage, buildAssistantItem } from "./utils";
+import { t, tList, DEFAULT_LANG, LOCALES } from "./i18n";
+import { isFallbackMessage, buildAssistantItem, brokenLevel, glitchText } from "./utils";
 import { appendHistory } from "./storage";
 import { traceEvent, traceRaw } from "./trace";
 import { getAllCommands } from "./persona/registry";
@@ -252,7 +252,11 @@ export async function sendAndStore(ctx: Ctx, content: string, { skipHistory = fa
   // (Telegram makes the registered /retry command clickable). The hint goes only to the sent text — NOT to
   // history (a fallback is never stored anyway). `isFb` is computed once and reused for the history gate.
   const isFb = isFallbackMessage(clean);
-  const outText = isFb ? `${clean}\n\n${t(ctx.cfg.lang, "retry_hint")}` : clean;
+  // A "broken" chat (the /model joke): the bot's own speech (stored replies, not tech/fallback output) goes out
+  // mangled; history keeps the clean text, flagged `broken`, so the model stops seeing it once the chat is mended.
+  const broken = !skipHistory && !isFb ? brokenLevel(ctx.chatData.config) : 0;
+  const spoken = broken ? glitchText(clean, broken, tList(ctx.cfg.lang, "broken_noise")) : clean;
+  const outText = isFb ? `${clean}\n\n${t(ctx.cfg.lang, "retry_hint")}` : spoken;
 
   // Split by the Telegram limit. The common single-chunk reply — without extra allocation/copy.
   // We cut on UTF-16 code units (the same way Telegram measures the limit), but we don't break a
@@ -292,7 +296,9 @@ export async function sendAndStore(ctx: Ctx, content: string, { skipHistory = fa
   // recording a reply the user never received would leave a phantom turn the model then "remembers" saying.
   // History stores `clean` (never the /retry hint).
   if (!skipHistory && !isFb && lastSent?.result?.message_id) {
-    await appendHistory(ctx, [buildAssistantItem(clean, ctx.cfg, ctx.replyTargetId, lastSent)]);
+    const item = buildAssistantItem(clean, ctx.cfg, ctx.replyTargetId, lastSent);
+    if (broken && item.meta) item.meta.broken = true;
+    await appendHistory(ctx, [item]);
   }
   return lastSent;
 }

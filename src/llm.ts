@@ -6,7 +6,7 @@ import {
   GETFILE_TIMEOUT_MS, LLM_IDLE_TIMEOUT_MS, LLM_TIMEOUT_MS, LLM_REASONING_RETRY_MIN_TOKENS,
   EFFORT_SCALE, MODEL_META_TTL_MS, MODEL_META_FAIL_TTL_MS, MODEL_META_TIMEOUT_MS,
 } from "./constants";
-import { newReqId, formatWithMeta, getUserMeta } from "./utils";
+import { newReqId, formatWithMeta, getUserMeta, brokenLevel } from "./utils";
 import { traceLLM } from "./trace";
 import { addSpend } from "./storage";
 import { getPersonaTexts } from "./persona/registry";
@@ -406,7 +406,7 @@ export async function runLLMWithHistory(
   msg: TgMessage,
   { forceAppendUser = false, ctx = null, modelOverride = "", maxTokens, reasoning, effort, onMeta, kind }: { forceAppendUser?: boolean; ctx?: Ctx | null; modelOverride?: string; maxTokens?: number; reasoning?: boolean; effort?: string; onMeta?: (m: LLMMeta) => void; kind?: string } = {},
 ): Promise<string> {
-  const messages = toLLMMessages(systemPrompt, history, userContent, msg, { forceAppendUser, tz: cfg.timezone });
+  const messages = toLLMMessages(systemPrompt, history, userContent, msg, { forceAppendUser, tz: cfg.timezone, keepBroken: !!ctx && brokenLevel(ctx.chatData.config) > 0 });
   // modelOverride empty → callOpenRouter takes cfg.openrouterModel (normal behavior).
   return callOpenRouter(cfg, messages, { tag: "req", extraLog: { count: messages.length }, ctx, modelOverride, maxTokens, reasoning, effort, onMeta, kind });
 }
@@ -416,10 +416,12 @@ export function toLLMMessages(
   history: HistoryItem[],
   userContent: string,
   msg: TgMessage | null,
-  { forceAppendUser, tz = "UTC" }: { forceAppendUser: boolean; tz?: string },
+  { forceAppendUser, tz = "UTC", keepBroken = false }: { forceAppendUser: boolean; tz?: string; keepBroken?: boolean },
 ): LLMMessage[] {
   const msgs: LLMMessage[] = [{ role: "system", content: systemPrompt }];
-  for (const h of history) msgs.push({ role: h.role, content: formatWithMeta(h, tz) });
+  // Replies said while the chat was "broken" stay out of the model's sight once it's mended — otherwise it
+  // keeps imitating its own glitches (the way a quick reply's "😎" turned into a "taco bell" tic).
+  for (const h of history) if (keepBroken || !h.meta?.broken) msgs.push({ role: h.role, content: formatWithMeta(h, tz) });
 
   let needAppend = true;
   if (!forceAppendUser && msg && history.length) {

@@ -27,6 +27,9 @@ export const EFFORT_SCALE = ["none", ...REASONING_EFFORTS];
 export const MODEL_META_TTL_MS = 6 * 3600_000;
 export const MODEL_META_FAIL_TTL_MS = 10 * 60_000; // a failed lookup is retried sooner
 export const MODEL_META_TIMEOUT_MS = 3000;
+// The /model joke button: each «Break» raises the level (up to the max); the chat mends itself after the duration.
+export const BREAK_MAX_LEVEL = 3;
+export const BREAK_DURATION_MS = 30 * 60_000;
 export const LLM_REASONING_RETRY_MIN_TOKENS = 8000; // the mandatory-reasoning retry: min max_tokens (hidden reasoning counts against it)
 export const LLM_IDLE_TIMEOUT_MS = 25_000;  // max pause WITHOUT new chunks in the stream → abort
 export const GETFILE_TIMEOUT_MS = 10_000;   // Telegram getFile

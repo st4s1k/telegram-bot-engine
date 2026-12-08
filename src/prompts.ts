@@ -5,7 +5,8 @@
 
 import { PHOTO_DELIM, MEM_MAX_FACTS_PER_RUN } from "./constants";
 import { getPersona, getPersonaTexts } from "./persona/registry";
-import { t } from "./i18n";
+import { t, tList } from "./i18n";
+import { brokenLevel } from "./utils";
 import type { Ctx } from "./types";
 
 export function assemblePrompt(instructions: string[], ctx: Ctx, memories: string[] = []): string {
@@ -26,6 +27,9 @@ export function assemblePrompt(instructions: string[], ctx: Ctx, memories: strin
   // Extra persona lines (flavor based on its OWN state — the engine does not know the semantics).
   // Deliberately LAST: the closing line weighs most, so a persona state isn't drowned by command instructions.
   if (persona_pack.buildPromptLines) lines.push(...persona_pack.buildPromptLines(ctx));
+  // A "broken" chat (the /model joke button) — the very last line, so it colours everything; per level, i18n.
+  const broken = brokenLevel(ctx.chatData.config);
+  if (broken) lines.push(tList(lang, "broken_prompt")[broken] || "");
   return lines.filter(Boolean).join("\n");
 }
 

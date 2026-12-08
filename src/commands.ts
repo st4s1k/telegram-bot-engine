@@ -2,10 +2,10 @@
 // COMMANDS: type → async (ctx, mode) => string|null (null/empty = stay silent). TECH_COMMANDS —
 // their output is NOT written to history; LLM_COMMANDS — content commands (with "typing", stored).
 
-import { MEM_MAX_FACT_CHARS, REASONING_EFFORTS } from "./constants";
+import { MEM_MAX_FACT_CHARS, REASONING_EFFORTS, BREAK_MAX_LEVEL, BREAK_DURATION_MS } from "./constants";
 import { t, tList, LOCALES } from "./i18n";
 import {
-  makeCtx, parseCommandAndArg, historyChars, tzParts, tzStamp, stripBotAddressing, pickOne,
+  makeCtx, parseCommandAndArg, historyChars, tzParts, tzStamp, stripBotAddressing, pickOne, brokenLevel,
 } from "./utils";
 import {
   getChatData, flushChatData, saveChatConfig, setPaused, setRole,
@@ -711,8 +711,10 @@ export async function buildModelCard(ctx: Ctx, note = ""): Promise<{ text: strin
     fetchOpenRouterUsage(cfg),
   ]);
   const block = (...lines: string[]): string => lines.filter(Boolean).join("\n");
+  const broken = brokenLevel(ctx.chatData.config);
   const blocks = [
     note,
+    broken ? t(lang, "model_card_broken", ctx.cfg.botName, broken, BREAK_MAX_LEVEL, brokenMinutesLeft(ctx)) : "",
     t(lang, "model_card_title"),
     block(t(lang, "model_card_chat", chatModel, ctx.chatData.config?.model ? "" : t(lang, "model_card_default")), chatInfo, roleReasoningText(lang, cfg, "chat", chatMeta)),
     visModel ? block(t(lang, "model_card_vision", visModel), visInfo, t(lang, "model_card_vision_thinks")) : t(lang, "model_card_vision_same"),
@@ -724,10 +726,20 @@ export async function buildModelCard(ctx: Ctx, note = ""): Promise<{ text: strin
     text: blocks.filter(Boolean).join("\n\n"),
     markup: { inline_keyboard: [
       ...roleKeyboard(lang, cfg, "chat", chatMeta), ...roleKeyboard(lang, cfg, "summary", sumMeta),
-      [{ text: t(lang, "model_kb_break"), callback_data: "rz:break" }],
+      breakRow(lang, broken),
     ] },
   };
 }
+
+// The joke row: «Break» when whole; «Break harder» (until the max) + «Fix» while broken.
+function breakRow(lang: string, level: number): TgReplyMarkup["inline_keyboard"][number] {
+  if (!level) return [{ text: t(lang, "model_kb_break"), callback_data: "rz:break" }];
+  return [
+    ...(level < BREAK_MAX_LEVEL ? [{ text: t(lang, "model_kb_break_more"), callback_data: "rz:break" }] : []),
+    { text: t(lang, "model_kb_fix"), callback_data: "rz:fix" },
+  ];
+}
+const brokenMinutesLeft = (ctx: Ctx): number => Math.max(1, Math.ceil(((Number(ctx.chatData.config?.broken_until) || 0) - Date.now()) / 60_000));
 
 // Set a role's reasoning from a button or `/model [summary] reasoning <v>` (on|off|auto|<level>). A level the
 // model doesn't have, or `off` on a model that can't stop thinking, is refused with what it CAN do.
@@ -755,21 +767,28 @@ export async function applyReasoningChoice(ctx: Ctx, role: ReasoningRole, v: str
 // A tap on a /model card button → the toast text + the rebuilt card (flow.ts edits the message in place).
 export async function handleModelCallback(ctx: Ctx, data: string): Promise<{ toast: string; card?: { text: string; markup: TgReplyMarkup } }> {
   const lang = ctx.cfg.lang;
-  // The joke button: the card turns into a fake crash screen with one way back. Nothing real breaks; the chat
-  // keeps a count (`break_count`, a reserved non-schema config key like `aliases` — mergeConfig ignores it).
-  // The lines are i18n lists, so a pack can re-voice them.
+  // The joke button, for real: each «Break» raises the chat's break level (1..BREAK_MAX_LEVEL) for
+  // BREAK_DURATION_MS — while broken the bot's replies come out glitched (the prompt line + glitchText in
+  // sendAndStore) — and the card turns into a fake crash screen. «Fix» (or the timeout) mends it. State =
+  // reserved non-schema config keys (break_count / broken_level / broken_until, like `aliases`); the lines are
+  // i18n lists, so a pack re-voices them.
   if (data === "rz:break") {
+    const now = Date.now();
     const n = (Number(ctx.chatData.config?.break_count) || 0) + 1;
-    saveChatConfig(ctx, { ...ctx.chatData.config, break_count: n });
+    const level = Math.min(BREAK_MAX_LEVEL, brokenLevel(ctx.chatData.config, now) + 1);
+    saveChatConfig(ctx, { ...ctx.chatData.config, break_count: n, broken_level: level, broken_until: now + BREAK_DURATION_MS });
     return {
       toast: pickOne(tList(lang, "model_break_toasts")),
       card: {
-        text: t(lang, "model_broken", ctx.cfg.botName, pickOne(tList(lang, "model_broken_errors")), n),
-        markup: { inline_keyboard: [[{ text: t(lang, "model_kb_fix"), callback_data: "rz:fix" }]] },
+        text: t(lang, "model_broken", ctx.cfg.botName, pickOne(tList(lang, "model_broken_errors")), n, level, BREAK_MAX_LEVEL, Math.round(BREAK_DURATION_MS / 60_000)),
+        markup: { inline_keyboard: [breakRow(lang, level)] },
       },
     };
   }
-  if (data === "rz:fix") return { toast: pickOne(tList(lang, "model_fix_toasts")), card: await buildModelCard(ctx) };
+  if (data === "rz:fix") {
+    saveChatConfig(ctx, { ...ctx.chatData.config, broken_level: 0, broken_until: 0 });
+    return { toast: pickOne(tList(lang, "model_fix_toasts")), card: await buildModelCard(ctx) };
+  }
   const m = data.match(/^rz:([cs]):([a-z]+)$/);
   if (!m) return { toast: t(ctx.cfg.lang, "model_kb_pick") };
   const r = await applyReasoningChoice(ctx, m[1] === "s" ? "summary" : "chat", m[2]);

@@ -132,6 +132,7 @@ export interface HistoryMeta {
   media_group_id?: string;
   photo_key?: string;
   ts?: number; // send time in unix ms (created_at) — for showing the time in history; set on load
+  broken?: boolean; // said while the chat was "broken" (the /model joke) — hidden from the model once mended
 }
 
 export interface HistoryItem {

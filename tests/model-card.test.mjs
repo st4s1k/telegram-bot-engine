@@ -2,7 +2,8 @@ import * as H from "./harness.mjs";
 const {
   test, describe, assert, WORKER,
   COMMANDS, callOpenRouter, getGlobalConfig, mergeConfig, planReasoning, snapEffort,
-  makeEnv, makeMsg, makeCtxFor, jsonResp, sse, FETCH, seedChat, dbChat, DEFAULT_CHAT_DATA,
+  makeEnv, makeMsg, makeCtxFor, jsonResp, sse, FETCH, seedChat, dbChat, dbHistory, DEFAULT_CHAT_DATA,
+  handleTelegramMessage, stubRandom, glitchText,
 } = H;
 
 // What OpenRouter says about a model (GET /model/<id> → data.reasoning), as seen live on 2026-12-08.
@@ -144,27 +145,85 @@ describe("webhook delivers button taps", () => {
   });
 });
 
-describe("the joke button", () => {
-  test("«Сломать» turns the card into a fake crash screen with a running count; «Починить» brings the card back", async () => {
+describe("the joke button: «Сломать» really breaks the bot", () => {
+  const tapper = (env, chatId) => (id, data) => WORKER.fetch(post({ update_id: id, callback_query: { id: "b" + id, from: { id: 5 }, data, message: { message_id: 50, chat: { id: chatId, type: "supergroup" } } } }), env, execCtx);
+
+  test("each «Сломать» raises the level (max 3) for 30 min; the crash screen offers «сильнее» + «Починить»; «Починить» mends it", async () => {
     const env = makeEnv();
     await seedChat(env, -600, { config: { model: "z-ai/glm-5.4" } });
-    const tap = (id, data) => WORKER.fetch(post({ update_id: id, callback_query: { id: "b" + id, from: { id: 5 }, data, message: { message_id: 50, chat: { id: -600, type: "supergroup" } } } }), env, execCtx);
+    const tap = tapper(env, -600);
     const ctx = makeCtxFor(makeMsg(), makeEnv());
     await COMMANDS.model(ctx, { argText: "" });
-    assert.equal(ctx._replyMarkup.inline_keyboard.at(-1)[0].callback_data, "rz:break");
+    assert.deepEqual(ctx._replyMarkup.inline_keyboard.at(-1), [{ text: "🔨 Сломать", callback_data: "rz:break" }]);
 
     await tap(900, "rz:break");
     await tap(901, "rz:break");
-    const edits = FETCH.of("/editMessageText");
-    assert.match(edits[1].body.text, /сломан/);
-    assert.match(edits[1].body.text, /Поломка №2/);
-    assert.deepEqual(edits[1].body.reply_markup.inline_keyboard, [[{ text: "🩹 Починить", callback_data: "rz:fix" }]]);
-    assert.equal(JSON.parse((await dbChat(env, -600)).config).break_count, 2);
+    let conf = JSON.parse((await dbChat(env, -600)).config);
+    assert.equal(conf.broken_level, 2);
+    assert.ok(conf.broken_until > Date.now() + 29 * 60_000);
+    assert.equal(conf.break_count, 2);
+    const screen = FETCH.of("/editMessageText")[1].body;
+    assert.match(screen.text, /сломан\* — уровень 2\/3/);
+    assert.match(screen.text, /Поломка №2/);
+    assert.deepEqual(screen.reply_markup.inline_keyboard[0].map(b => b.callback_data), ["rz:break", "rz:fix"]);
 
-    await tap(902, "rz:fix");
-    const back = FETCH.of("/editMessageText")[2].body;
+    await tap(902, "rz:break");
+    await tap(903, "rz:break"); // already at the max — stays 3
+    conf = JSON.parse((await dbChat(env, -600)).config);
+    assert.equal(conf.broken_level, 3);
+    assert.deepEqual(FETCH.of("/editMessageText")[3].body.reply_markup.inline_keyboard, [[{ text: "🩹 Починить", callback_data: "rz:fix" }]]);
+
+    await tap(904, "rz:fix");
+    conf = JSON.parse((await dbChat(env, -600)).config);
+    assert.equal(conf.broken_level, 0);
+    const back = FETCH.of("/editMessageText")[4].body;
     assert.match(back.text, /Модели этого чата/);
     assert.equal(back.reply_markup.inline_keyboard.at(-1)[0].callback_data, "rz:break");
-    assert.equal(FETCH.sends().length, 0); // all in place, nothing new in the group
+    assert.equal(FETCH.sends().length, 0); // all in place
+  });
+
+  test("while broken: the prompt says so (last line), the reply goes out mangled, history keeps it clean + flagged", async () => {
+    const env = makeEnv();
+    await seedChat(env, 700, { config: { broken_level: 2, broken_until: Date.now() + 600_000 } });
+    FETCH.set("chat", () => sse(["нормальный ответ про погоду"]));
+    stubRandom(0);
+    await handleTelegramMessage(makeMsg({ chatType: "private", chatId: 700, text: "как погода?" }), env);
+    const system = FETCH.chatBody().messages[0].content;
+    assert.match(system.split("\n").at(-1), /ТЫ СЛОМАН \(2\/3\)/);
+    const sent = FETCH.sends()[0].body.text;
+    assert.notEqual(sent, "нормальный ответ про погоду"); // mangled: "[ОШИБКА] █ормальный нормальный ответ…"
+    assert.match(sent, /█/);
+    const said = (await dbHistory(env, 700)).filter(h => h.role === "assistant").at(-1);
+    assert.equal(said.content, "нормальный ответ про погоду");
+    assert.equal(said.meta.broken, true);
+  });
+
+  test("once mended (or past the 30 min), the broken replies vanish from the model's view and the prompt is normal", async () => {
+    const env = makeEnv();
+    await seedChat(env, 701, {
+      config: { broken_level: 3, broken_until: Date.now() - 1 }, // expired
+      history: [
+        { role: "user", content: "до поломки" },
+        { role: "assistant", content: "Я ТОСТЕР █", meta: { broken: true } },
+        { role: "user", content: "ну что, починился?" },
+      ],
+    });
+    await handleTelegramMessage(makeMsg({ chatType: "private", chatId: 701, text: "ау" }), env);
+    const body = FETCH.chatBody();
+    assert.ok(!body.messages.some(m => String(m.content).includes("ТОСТЕР")));
+    assert.ok(!body.messages[0].content.includes("СЛОМАН"));
+    assert.ok(body.messages.some(m => String(m.content).includes("до поломки")));
+  });
+
+  test("glitchText: nothing at level 0; worse with each level; emoji survive whole", () => {
+    const text = "Сегодня отличная погода для прогулки 🌤️ по парку";
+    assert.equal(glitchText(text, 0), text);
+    let i = 0; const seq = [0.1, 0.5, 0.3, 0.7, 0.2, 0.9, 0.4, 0.6, 0.8, 0.05];
+    const rnd = () => seq[i++ % seq.length];
+    const l1 = glitchText(text, 1, ["[ОШИБКА]"], rnd);
+    const l3 = glitchText(text, 3, ["[ОШИБКА]"], rnd);
+    assert.notEqual(l1, text);
+    assert.ok(l3.length > l1.length);
+    assert.ok(l1.includes("🌤️") && l3.includes("🌤️"));
   });
 });

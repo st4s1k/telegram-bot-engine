@@ -3,8 +3,8 @@
 // CONFIG_SCHEMA keys) → effectiveCfg. CONFIG_SCHEMA is the source of truth for configurable
 // keys and their validation. The help/status/config-reference builders also live here.
 
-import { escapeRegExp, historyChars } from "./utils";
-import { REASONING_EFFORTS } from "./constants";
+import { escapeRegExp, historyChars, brokenLevel } from "./utils";
+import { REASONING_EFFORTS, BREAK_MAX_LEVEL } from "./constants";
 import { t, tList, DEFAULT_LANG, LOCALES } from "./i18n";
 import { saveChatConfig } from "./storage";
 import { getPersona, getPersonaConfig, getAllCommands, getPersonaTexts } from "./persona/registry";
@@ -329,6 +329,8 @@ export function buildInfoStatus(ctx: Ctx): string {
   if (persona.infoLines) for (const line of persona.infoLines(ctx)) msg += `${line}\n`;
   msg += t(lang, "info_role", role) + "\n";
   msg += `${status}\n`;
+  const broken = brokenLevel(chatData.config);
+  if (broken) msg += t(lang, "info_broken", cfg.botName, broken, BREAK_MAX_LEVEL) + "\n";
   msg += t(lang, "info_model", cfg.openrouterModel, reasoningLabel(lang, cfg.reasoning, cfg.reasoning_effort)) + "\n";
   msg += t(lang, "info_history", histLen, histChars, cfg.history_chars) + "\n";
   msg += t(lang, "info_features", t(lang, cfg.rag ? "cfg_on" : "cfg_off"), t(lang, cfg.vision ? "cfg_on" : "cfg_off"), t(lang, cfg.daily_summary ? "cfg_on" : "cfg_off")) + "\n";

@@ -4,11 +4,11 @@
 // constructor makeCtx and the shouldAnswer decision also live here — they are needed by
 // the lower layers (storage/flow/vision), so they can't live in the "heavy" vision layer.
 
-import { ROOTS_LIMIT, REQ_ID_LEN, SUMMARY_LINK_NAME_WINDOW } from "./constants";
+import { ROOTS_LIMIT, REQ_ID_LEN, SUMMARY_LINK_NAME_WINDOW, BREAK_MAX_LEVEL } from "./constants";
 import { getPersona, getPersonaTexts, getAllFallbackTexts } from "./persona/registry";
 import { t, DEFAULT_LANG } from "./i18n";
 import type {
-  BotConfig, ChatData, CommandMode, Ctx, Env, HistoryItem, HistoryMeta,
+  BotConfig, ChatConfig, ChatData, CommandMode, Ctx, Env, HistoryItem, HistoryMeta,
   TgMessage, TgPhotoSize, TgSendResult, TgUser, Visual, VisualKind,
 } from "./types";
 
@@ -391,4 +391,42 @@ export function appendPrevSummaryLink(text: string, chatId: number | string, pre
 // The bot's technical fallbacks (LLM errors). We don't save them to the history.
 export function isFallbackMessage(text: string): boolean {
   return getAllFallbackTexts().includes(String(text).trim());
+}
+
+/* ---------- "broken" mode (the /model joke button) ---------- */
+
+// The chat's break state lives in reserved non-schema config keys (like `aliases`, so mergeConfig ignores them):
+// broken_level 1..BREAK_MAX_LEVEL and broken_until (unix ms). Past `broken_until` the chat is whole again by itself.
+export function brokenLevel(config: ChatConfig | undefined, now: number = Date.now()): number {
+  const until = Number(config?.broken_until) || 0;
+  if (until <= now) return 0;
+  return Math.min(BREAK_MAX_LEVEL, Math.max(0, Math.trunc(Number(config?.broken_level) || 0)));
+}
+
+// How a broken bot's reply looks — on top of the model's own glitching (the prompt line), so the effect shows even
+// when the model ignores it. 1: a stuck word + blacked-out letters; 2: + stutters and a noise insert; 3: + SHOUTED
+// words and strike-through "zalgo". Works on words (whole emoji / surrogate pairs are never split).
+const ZALGO = ["̶", "̷", "̸", "̴", "̵"];
+export function glitchText(text: string, level: number, noise: string[] = [], rnd: () => number = Math.random): string {
+  if (level <= 0 || !text.trim()) return text;
+  const words = text.split(" ");
+  const at = (n: number): number => Math.floor(rnd() * n);
+  const touch = (times: number, f: (w: string) => string): void => {
+    for (let i = 0; i < times; i++) {
+      const j = at(words.length);
+      if (/\p{L}{3,}/u.test(words[j])) words[j] = f(words[j]);
+    }
+  };
+  const letters = (w: string, f: (ch: string) => string): string => [...w].map(ch => /\p{L}/u.test(ch) ? f(ch) : ch).join("");
+  touch(1, w => `${w} ${w}`);
+  touch(1 + level, w => { const ch = [...w]; const k = at(ch.length); if (/\p{L}/u.test(ch[k])) ch[k] = "█"; return ch.join(""); });
+  if (level >= 2) {
+    touch(level, w => { const c = [...w][0]; return /\p{L}/u.test(c) ? `${c}-${c}-${w}` : w; });
+    if (noise.length) words.splice(at(words.length + 1), 0, noise[at(noise.length)]);
+  }
+  if (level >= 3) {
+    touch(3, w => w.toUpperCase());
+    touch(3, w => letters(w, ch => ch + ZALGO[at(ZALGO.length)]));
+  }
+  return words.join(" ");
 }
