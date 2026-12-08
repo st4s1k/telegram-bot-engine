@@ -13,7 +13,8 @@ import {
 } from "./storage";
 import { ragReindexMemories } from "./rag";
 import { CONFIG_SCHEMA, CONFIG_PRESETS, getGlobalConfig, mergeConfig, buildHelp, buildConfigHelp, buildConfigGroupHelp, findConfigGroup, buildInfoStatus, setConfigParam, reasoningLabel } from "./config";
-import { fetchModelPrice, fetchOpenRouterUsage, runLLMWithHistory } from "./llm";
+import { fetchModelPrice, fetchOpenRouterUsage, runLLMWithHistory, getReasoningMeta, planReasoning, effortLevels } from "./llm";
+import type { ReasoningMeta } from "./llm";
 import { recallMemories, rewriteRecallQuery, ragRetrieveMemories } from "./recall";
 import { traceEvent, listTraces, getTrace, getTraceEvent, traceLLMStats, traceStageStats } from "./trace";
 import type { TraceEventRow } from "./trace";
@@ -23,7 +24,7 @@ import { runIncrementalSummary } from "./summary";
 import { runMemoryCuration } from "./curation";
 import { getPersona, getPersonaStateDefaults, getAllCommands, setEngineCommands } from "./persona/registry";
 import type { RegisteredCommand } from "./persona/registry";
-import type { CommandMode, Ctx, TgMessage } from "./types";
+import type { BotConfig, CommandMode, Ctx, TgMessage, TgReplyMarkup } from "./types";
 
 type CommandHandler = (ctx: Ctx, mode: CommandMode) => Promise<string | null>;
 
@@ -235,6 +236,7 @@ const ENGINE_COMMANDS: Record<string, CommandHandler> = {
       const lines = [t(lang, "adm_event_header", e.id, e.trace, traceEventBrief(e), e.ms, e.cost != null ? " · $" + e.cost.toFixed(4) : "")];
       if (e.stage === "llm") {
         lines.push(t(lang, "adm_event_llm_meta", d.model ?? "", d.finish ?? "—", d.msg_count ?? 0, d.prompt_chars ?? 0));
+        if (d.request) lines.push(t(lang, "adm_event_llm_request", reasoningLabel(lang, d.request.reasoning?.enabled !== false, d.request.reasoning?.effort || ""), d.request.max_tokens ?? "—", d.request.wanted ? t(lang, "adm_event_llm_wanted", d.request.wanted) : ""));
         if (d.recall) lines.push(t(lang, "adm_event_recall", d.recall.raw === d.recall.query ? d.recall.query : d.recall.raw + " ⟶ " + d.recall.query, (d.recall.facts || []).length), ...(d.recall.facts || []).map((f: string) => "— " + f));
         lines.push(t(lang, "adm_event_user", d.user_text ?? ""), t(lang, "adm_event_response", d.response ?? ""), t(lang, "adm_event_system", d.system ?? ""));
       } else {
@@ -395,9 +397,16 @@ const ENGINE_COMMANDS: Record<string, CommandHandler> = {
   // /model vision <id> — model for photos.
   // /model summary <id> — model for /summary.
   // (/model vision reset / /model summary reset — reset just that one).
+  // Every form answers with the same card (buildModelCard) — which model does what, how it thinks, what it
+  // can — with level buttons under it; a change shows its result as the card's first line.
   model: async (ctx, mode) => {
     const lang = ctx.cfg.lang;
     const arg = mode.argText.trim();
+    const card = async (note = ""): Promise<string> => {
+      const c = await buildModelCard(ctx, note);
+      ctx._replyMarkup = c.markup;
+      return c.text;
+    };
 
     // /model reset (or a localized reset word) — reset ALL models at once: main + vision + summary.
     // (`/model vision reset` / `… summary reset` still reset just one — they're caught below.)
@@ -407,105 +416,28 @@ const ENGINE_COMMANDS: Record<string, CommandHandler> = {
       delete newConf.vision_model;
       delete newConf.summary_model;
       saveChatConfig(ctx, newConf);
-      return t(lang, "model_reset_all");
+      return card(t(lang, "model_reset_all"));
     }
 
-    // /model [summary] reasoning [on|off|auto|<effort>] — the model's thinking: on/off + effort level. Plain
-    // `reasoning` = the chat model (replies, photos, pack commands); `summary reasoning` = /summary, the daily
-    // digest and fact curation. A level (or auto) also turns it on. Checked BEFORE the submodels below, or
-    // `summary reasoning` would be taken for a summary model id.
+    // /model [summary] reasoning [on|off|auto|<level>] — the text form of the buttons. Checked BEFORE the
+    // submodels below, or `summary reasoning` would be taken for a summary model id.
     const rm = arg.match(/^(summary\s+)?reasoning\b\s*(.*)$/i);
     if (rm) {
-      const forSummary = !!rm[1];
-      const onKey = forSummary ? "summary_reasoning" : "reasoning";
-      const effKey = forSummary ? "summary_reasoning_effort" : "reasoning_effort";
-      const prefix = forSummary ? "summary " : "";
-      const scope = t(lang, forSummary ? "reasoning_scope_summary" : "reasoning_scope_chat");
       const v = rm[2].trim().toLowerCase();
-      if (!v) return t(lang, "model_reasoning_current", scope, reasoningLabel(lang, !!ctx.cfg[onKey], String(ctx.cfg[effKey] || "")), prefix);
-      const conf = { ...ctx.chatData.config };
-      if (v === "on" || v === "off") conf[onKey] = v === "on";
-      else if (v === "auto" || REASONING_EFFORTS.includes(v)) { conf[onKey] = true; conf[effKey] = v === "auto" ? "" : v; }
-      else return t(lang, "model_reasoning_bad", ["on", "off", "auto", ...REASONING_EFFORTS].join(" · "), prefix);
-      saveChatConfig(ctx, conf);
-      const eff = String(conf[effKey] ?? ctx.cfg[effKey] ?? "");
-      return t(lang, "model_reasoning_set", scope, reasoningLabel(lang, !!conf[onKey], eff));
+      if (!v) return card();
+      return card((await applyReasoningChoice(ctx, rm[1] ? "summary" : "chat", v)).note);
     }
 
-    // The vision/summary subcommands — a separate model for photos / for /summary. They differ only
-    // in the word and the config key; the labels (scope/notSet) are taken from the locale by word.
-    const SUBMODELS = [
-      { word: "vision",  key: "vision_model",  emoji: "👁" },
-      { word: "summary", key: "summary_model", emoji: "📝" },
-    ];
-    for (const sm of SUBMODELS) {
-      const m = arg.match(new RegExp(`^${sm.word}\\s*(.*)$`, "i"));
-      if (!m) continue;
-      const val = m[1].trim();
-      if (!val) {
-        // Show the current model (or a hint if not set).
-        const cur = ctx.chatData.config?.[sm.key] as string | undefined;
-        if (cur) {
-          const info = await fetchModelPrice(ctx.cfg, cur);
-          return t(lang, "model_sub_current", sm.emoji, t(lang, "model_scope_" + sm.word), cur, info ? `\n${info}` : "", sm.word);
-        }
-        return t(lang, "model_sub_unset", sm.emoji, t(lang, "model_scope_" + sm.word), t(lang, "model_notset_" + sm.word), sm.word);
-      }
-      const res = setConfigParam(ctx, sm.key, val);
-      const cur = ctx.chatData.config?.[sm.key] as string | undefined;
-      const info = cur ? await fetchModelPrice(ctx.cfg, cur) : "";
-      return info ? `${res}\n${info}` : res;
+    // /model vision|summary [id|reset] — a separate model for photos / for the summary + memory.
+    const sub = arg.match(/^(vision|summary)\b\s*(.*)$/i);
+    if (sub) {
+      const val = sub[2].trim();
+      return card(val ? setConfigParam(ctx, sub[1].toLowerCase() + "_model", val) : "");
     }
 
-    if (!arg) {
-      const chatModel = ctx.chatData.config?.model as string | undefined;
-      const active = ctx.cfg.openrouterModel;
-      const visionModel = ctx.cfg.visionModel;
-      const summaryModel = ctx.cfg.summaryModel;
-
-      // Request the model cards and the balance in parallel.
-      const [textInfo, visInfo, sumInfo, usage] = await Promise.all([
-        fetchModelPrice(ctx.cfg, active),
-        visionModel ? fetchModelPrice(ctx.cfg, visionModel) : Promise.resolve(""),
-        summaryModel ? fetchModelPrice(ctx.cfg, summaryModel) : Promise.resolve(""),
-        fetchOpenRouterUsage(ctx.cfg),
-      ]);
-
-      // The main (text) model block: name + its price/vision.
-      const textHeader = chatModel
-        ? t(lang, "model_text", chatModel)
-        : t(lang, "model_text_default", active);
-      // Each block names where the model is used and whether it thinks (on/off + effort).
-      const chatThinking = "\n" + t(lang, "model_reasoning_line", reasoningLabel(lang, ctx.cfg.reasoning, ctx.cfg.reasoning_effort));
-      const sumThinking = "\n" + t(lang, "model_reasoning_line", reasoningLabel(lang, !!ctx.cfg.summary_reasoning, ctx.cfg.summary_reasoning_effort));
-      let out = textHeader + chatThinking + (textInfo ? `\n${textInfo}` : "");
-
-      // The vision-model block (only if a separate one is set) — with its own price/vision. Photos think like the chat.
-      if (visionModel) {
-        out += "\n\n" + t(lang, "model_photo", visionModel) + chatThinking + (visInfo ? `\n${visInfo}` : "");
-      }
-      // The summary block — always shown: its reasoning is a separate switch even on the main model.
-      out += "\n\n" + (summaryModel ? t(lang, "model_summary_line", summaryModel) : t(lang, "model_summary_main")) + sumThinking + (summaryModel && sumInfo ? `\n${sumInfo}` : "");
-
-      // Account balance and chat spend.
-      out += `\n\n${usage}`;
-      const spend = Number(ctx.chatData.spend) || 0;
-      if (spend > 0) {
-        out += "\n" + t(lang, "model_spent", spend.toFixed(4), ctx.chatData.spendCount);
-      }
-
-      out += "\n\n" + t(lang, "model_change_hint");
-      return out;
-    }
-    // Changing the main model: save it and immediately show info about the new one (vision, price).
-    const result = setConfigParam(ctx, "model", arg);
-    // Which model becomes active: the one set in the chat, otherwise the env default (not the current
-    // merged cfg.openrouterModel — it could have pointed to the chat's previous model).
-    const chatModel = ctx.chatData.config?.model as string | undefined;
-    const envDefault = ctx.env.OPENROUTER_MODEL || "openrouter/free";
-    const active = chatModel || envDefault;
-    const info = await fetchModelPrice(ctx.cfg, active);
-    return info ? `${result}\n${info}` : result;
+    if (!arg) return card();
+    // /model <id> — the chat model.
+    return card(setConfigParam(ctx, "model", arg));
   },
 
   stop: async (ctx) => {
@@ -719,6 +651,112 @@ async function adminPreviewInChat(ctx: Ctx, targetId: string, text: string): Pro
   return t(lang, "adm_msg_result", targetId, out);
 }
 
+/* ---------- /model: the card + reasoning buttons ---------- */
+// Two reasoning roles, each with its own switch + level: the chat model (replies, photos, pack commands) and the
+// summary model (/summary, the daily digest, fact curation). A button's callback_data is `rz:<c|s>:<choice>`
+// (`rz:x` = the row's label). The card is rebuilt from the chat's CURRENT config (not the ctx.cfg merged before
+// a change) and from what each model can do (getReasoningMeta), so after a tap or a model switch it is accurate.
+type ReasoningRole = "chat" | "summary";
+const ROLE_KEYS: Record<ReasoningRole, { on: string; eff: string; code: string }> = {
+  chat: { on: "reasoning", eff: "reasoning_effort", code: "c" },
+  summary: { on: "summary_reasoning", eff: "summary_reasoning_effort", code: "s" },
+};
+const freshCfg = (ctx: Ctx): BotConfig => mergeConfig(getGlobalConfig(ctx.env), ctx.chatData.config);
+const roleModel = (cfg: BotConfig, role: ReasoningRole): string => role === "summary" ? (cfg.summaryModel || cfg.openrouterModel) : cfg.openrouterModel;
+
+// "🤔 Reasoning: on · level medium" + what the model can do + what actually goes out when it differs.
+function roleReasoningText(lang: string, cfg: BotConfig, role: ReasoningRole, meta: ReasoningMeta | null): string {
+  const k = ROLE_KEYS[role];
+  const on = !!cfg[k.on], want = String(cfg[k.eff] || "");
+  const plan = planReasoning(meta, on, want);
+  const lines = [t(lang, "model_reasoning_line", reasoningLabel(lang, on, want))];
+  const levels = effortLevels(meta);
+  if (meta && (levels.length || meta.mandatory)) {
+    lines.push(t(lang, "model_reasoning_caps", levels.join(" · ") || "—", meta.defaultEffort || "—", meta.mandatory ? t(lang, "model_reasoning_mandatory") : ""));
+  }
+  if (plan.forced) lines.push(t(lang, "model_reasoning_forced", plan.effort));
+  else if (on && want && plan.effort !== want) lines.push(t(lang, "model_reasoning_snap", want, plan.effort));
+  return lines.join("\n");
+}
+
+// A label row + a row of choices: off (when the model allows it), the model's own levels (a generic set when
+// unknown), auto. ✅ marks what actually goes out.
+function roleKeyboard(lang: string, cfg: BotConfig, role: ReasoningRole, meta: ReasoningMeta | null): TgReplyMarkup["inline_keyboard"] {
+  const k = ROLE_KEYS[role];
+  const on = !!cfg[k.on], want = String(cfg[k.eff] || "");
+  const plan = planReasoning(meta, on, want);
+  const mark = plan.forced ? plan.effort : !on ? "off" : !want ? "auto" : plan.effort;
+  const levels = effortLevels(meta);
+  const choices = [...(meta?.mandatory ? [] : ["off"]), ...(levels.length ? levels : ["low", "medium", "high"]), "auto"];
+  const label = (c: string): string => c === "off" ? t(lang, "model_kb_off")
+    : c === "auto" ? t(lang, "model_kb_auto", meta?.defaultEffort ? ` (${meta.defaultEffort})` : "") : c;
+  return [
+    [{ text: t(lang, "model_kb_role_" + role), callback_data: "rz:x" }],
+    choices.map(c => ({ text: (c === mark ? "✅ " : "") + label(c), callback_data: `rz:${k.code}:${c}` })),
+  ];
+}
+
+export async function buildModelCard(ctx: Ctx, note = ""): Promise<{ text: string; markup: TgReplyMarkup }> {
+  const lang = ctx.cfg.lang;
+  const cfg = freshCfg(ctx);
+  const chatModel = cfg.openrouterModel;
+  const sumModel = roleModel(cfg, "summary");
+  const visModel = cfg.visionModel && cfg.visionModel !== chatModel ? cfg.visionModel : "";
+  const [chatMeta, sumMeta, chatInfo, visInfo, sumInfo, usage] = await Promise.all([
+    getReasoningMeta(cfg, chatModel),
+    getReasoningMeta(cfg, sumModel),
+    fetchModelPrice(cfg, chatModel),
+    visModel ? fetchModelPrice(cfg, visModel) : Promise.resolve(""),
+    sumModel !== chatModel ? fetchModelPrice(cfg, sumModel) : Promise.resolve(""),
+    fetchOpenRouterUsage(cfg),
+  ]);
+  const block = (...lines: string[]): string => lines.filter(Boolean).join("\n");
+  const blocks = [
+    note,
+    t(lang, "model_card_title"),
+    block(t(lang, "model_card_chat", chatModel, ctx.chatData.config?.model ? "" : t(lang, "model_card_default")), chatInfo, roleReasoningText(lang, cfg, "chat", chatMeta)),
+    visModel ? block(t(lang, "model_card_vision", visModel), visInfo, t(lang, "model_card_vision_thinks")) : t(lang, "model_card_vision_same"),
+    block(sumModel !== chatModel ? t(lang, "model_card_summary", sumModel) : t(lang, "model_card_summary_same"), sumInfo, roleReasoningText(lang, cfg, "summary", sumMeta)),
+    block(usage, (Number(ctx.chatData.spend) || 0) > 0 ? t(lang, "model_spent", Number(ctx.chatData.spend).toFixed(4), ctx.chatData.spendCount) : ""),
+    t(lang, "model_card_hint"),
+  ];
+  return {
+    text: blocks.filter(Boolean).join("\n\n"),
+    markup: { inline_keyboard: [...roleKeyboard(lang, cfg, "chat", chatMeta), ...roleKeyboard(lang, cfg, "summary", sumMeta)] },
+  };
+}
+
+// Set a role's reasoning from a button or `/model [summary] reasoning <v>` (on|off|auto|<level>). A level the
+// model doesn't have, or `off` on a model that can't stop thinking, is refused with what it CAN do.
+export async function applyReasoningChoice(ctx: Ctx, role: ReasoningRole, v: string): Promise<{ ok: boolean; note: string }> {
+  const lang = ctx.cfg.lang;
+  const k = ROLE_KEYS[role];
+  const cfg = freshCfg(ctx);
+  const model = roleModel(cfg, role);
+  const meta = await getReasoningMeta(cfg, model);
+  const levels = effortLevels(meta);
+  const conf = { ...ctx.chatData.config };
+  if (v === "on") conf[k.on] = true;
+  else if (v === "off") {
+    if (meta?.mandatory) return { ok: false, note: t(lang, "model_reasoning_cant_off", model, levels[0] || "low") };
+    conf[k.on] = false;
+  } else if (v === "auto") { conf[k.on] = true; conf[k.eff] = ""; }
+  else if (REASONING_EFFORTS.includes(v)) {
+    if (levels.length && !levels.includes(v)) return { ok: false, note: t(lang, "model_reasoning_unsupported", model, v, levels.join(" · ")) };
+    conf[k.on] = true; conf[k.eff] = v;
+  } else return { ok: false, note: t(lang, "model_reasoning_bad", ["on", "off", "auto", ...REASONING_EFFORTS].join(" · "), role === "summary" ? "summary " : "") };
+  saveChatConfig(ctx, conf);
+  return { ok: true, note: t(lang, "model_reasoning_set", t(lang, "reasoning_scope_" + role), reasoningLabel(lang, !!conf[k.on], String(conf[k.eff] ?? cfg[k.eff] ?? ""))) };
+}
+
+// A tap on a /model card button → the toast text + the rebuilt card (flow.ts edits the message in place).
+export async function handleModelCallback(ctx: Ctx, data: string): Promise<{ toast: string; card?: { text: string; markup: TgReplyMarkup } }> {
+  const m = data.match(/^rz:([cs]):([a-z]+)$/);
+  if (!m) return { toast: t(ctx.cfg.lang, "model_kb_pick") };
+  const r = await applyReasoningChoice(ctx, m[1] === "s" ? "summary" : "chat", m[2]);
+  return { toast: r.note.replace(/[`*_]/g, ""), card: await buildModelCard(ctx) };
+}
+
 // Is the sender of ctx.msg an admin (ADMIN_USERNAMES / ADMIN_USER_IDS)? Shared by /admin and the admin-only
 // /memory subcommands; an `/admin chat <id> /…` target ctx keeps the admin's `from`, so it passes there too.
 export function isAdminUser(ctx: Ctx): boolean {
@@ -747,7 +785,7 @@ export async function tryCommand(mode: CommandMode, ctx: Ctx): Promise<boolean> 
   await traceEvent(ctx, "command", { kind: mode.type, outcome: out != null && String(out).trim() ? "reply" : "silent", elapsedMs: Date.now() - cmdT0, detail: { argLen: (mode.argText || "").length, replyLen: out ? String(out).length : 0 } });
   // The handler may return null/empty (e.g. /admin for a non-admin) — then we stay silent.
   if (out != null && String(out).trim()) {
-    const res = await sendAndStore(ctx, out, { skipHistory: TECH_COMMANDS.has(mode.type) });
+    const res = await sendAndStore(ctx, out, { skipHistory: TECH_COMMANDS.has(mode.type), replyMarkup: ctx._replyMarkup });
     // /summary on a fresh digest: remember the message we just posted as the "previous summary" pointer,
     // so the next summary can deep-link back to it (the handler set _trackSummaryMsg; see ENGINE_COMMANDS.summary).
     if (ctx._trackSummaryMsg && res?.result?.message_id) {

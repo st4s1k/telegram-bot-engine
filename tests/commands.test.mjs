@@ -139,8 +139,9 @@ describe("COMMANDS.model", () => {
   test("no argument → shows model, price, balance", async () => {
     const ctx = makeCtxFor(makeMsg(), makeEnv());
     const out = await COMMANDS.model(ctx, { argText: "" });
-    assert.ok(out.includes("Текст"));
+    assert.ok(out.includes("Ответы и команды"));
     assert.ok(out.includes("💳"));
+    assert.ok(ctx._replyMarkup.inline_keyboard.length >= 4, "level buttons under the card");
   });
   test("changing the main model", async () => {
     const ctx = makeCtxFor(makeMsg(), makeEnv());
@@ -181,8 +182,8 @@ describe("COMMANDS.model", () => {
     assert.match(await COMMANDS.model(ctx, { argText: "reasoning auto" }), /по умолчанию модели/);
     assert.equal(ctx.chatData.config.reasoning, true);
     assert.equal(ctx.chatData.config.reasoning_effort, "");
-    assert.match(await COMMANDS.model(ctx, { argText: "reasoning max" }), /Не понял/);
-    assert.match(await COMMANDS.model(ctx, { argText: "reasoning" }), /Рассуждения чата/);
+    assert.match(await COMMANDS.model(ctx, { argText: "reasoning turbo" }), /Не понял/);
+    assert.match(await COMMANDS.model(ctx, { argText: "reasoning" }), /🤔 Рассуждения: вкл/);
   });
   test("/model summary reasoning on: the summary call thinks, with room in max_tokens; not taken for a model id", async () => {
     const env = makeEnv();
@@ -202,7 +203,7 @@ describe("COMMANDS.model", () => {
     const ctx = makeCtxFor(makeMsg(), makeEnv(), cd);
     const out = await COMMANDS.model(ctx, { argText: "" });
     assert.match(out, /🤔 Рассуждения: вкл · уровень low/);
-    assert.match(out, /📝 Сводка: основная модель\n🤔 Рассуждения: выкл/);
+    assert.match(out, /📝 \*Сводка и память\* — та же модель, что для ответов\n🤔 Рассуждения: выкл/);
     assert.match(buildInfoStatus(ctx), /🤔 вкл · уровень low/);
     assert.match(setConfigParam(ctx, "reasoning_effort", "turbo"), /одно из: auto · minimal · low · medium · high/);
     setConfigParam(ctx, "summary_reasoning_effort", "AUTO");
@@ -454,7 +455,7 @@ describe("audit: memory and model branches", () => {
   });
   test("model vision: show when unset / set / reset", async () => {
     const ctx1 = makeCtxFor(makeMsg(), makeEnv());
-    assert.match(await COMMANDS.model(ctx1, { argText: "vision" }), /не задана/);
+    assert.match(await COMMANDS.model(ctx1, { argText: "vision" }), /Фото\* — та же модель/);
 
     const cd = { ...DEFAULT_CHAT_DATA(), config: { vision_model: "v/m" } };
     const ctx2 = makeCtxFor(makeMsg(), makeEnv(), cd);

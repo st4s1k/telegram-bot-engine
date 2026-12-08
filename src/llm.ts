@@ -4,6 +4,7 @@
 
 import {
   GETFILE_TIMEOUT_MS, LLM_IDLE_TIMEOUT_MS, LLM_TIMEOUT_MS, LLM_REASONING_RETRY_MIN_TOKENS,
+  EFFORT_SCALE, MODEL_META_TTL_MS, MODEL_META_FAIL_TTL_MS, MODEL_META_TIMEOUT_MS,
 } from "./constants";
 import { newReqId, formatWithMeta, getUserMeta } from "./utils";
 import { traceLLM } from "./trace";
@@ -139,6 +140,75 @@ export function asciiHeader(v: string): string {
   return /^[\x00-\x7F]*$/.test(s) ? s : encodeURIComponent(s);
 }
 
+/* ---------- reasoning: what a model can do ---------- */
+// OpenRouter describes each model's thinking in GET /model/<id> → data.reasoning: whether it can be switched
+// off (`mandatory`), which effort levels it takes (`supported_efforts`, a subset of EFFORT_SCALE) and its default.
+// Levels differ per model (z-ai/glm-5.4: low/high/max; google/gemini-4-hydrogen: low/medium/high/xhigh), so the
+// chat's chosen level is snapped to the nearest one the model has, and a model that can't stop thinking never
+// gets `enabled:false` (that only bought a 400 + a retry on every call). Unknown model / failed lookup → null:
+// the request goes out as configured and the 400 retry below still covers "mandatory".
+export interface ReasoningMeta { mandatory: boolean; efforts: string[]; defaultEffort: string }
+const reasoningMetaMemo = new Map<string, { until: number; meta: ReasoningMeta | null }>();
+export function _resetReasoningMetaMemo(): void { reasoningMetaMemo.clear(); }
+
+export async function getReasoningMeta(cfg: BotConfig, modelId: string): Promise<ReasoningMeta | null> {
+  const id = String(modelId || "").replace(/^~/, "");
+  if (!id) return null;
+  const hit = reasoningMetaMemo.get(id);
+  if (hit && hit.until > Date.now()) return hit.meta;
+  let meta: ReasoningMeta | null = null;
+  let ok = false;
+  try {
+    const pathId = id.split("/").map(encodeURIComponent).join("/");
+    const headers: Record<string, string> = {};
+    if (cfg.openrouterApiKey) headers.Authorization = "Bearer " + cfg.openrouterApiKey;
+    const res = await fetch(cfg.openrouterHost + "/model/" + pathId, { headers, signal: AbortSignal.timeout(MODEL_META_TIMEOUT_MS) });
+    if (res.ok) {
+      ok = true;
+      const r = ((await res.json().catch(() => null)) as any)?.data?.reasoning;
+      if (r && typeof r === "object") {
+        meta = {
+          mandatory: !!r.mandatory,
+          efforts: (Array.isArray(r.supported_efforts) ? r.supported_efforts : []).map(String)
+            .filter((e: string) => EFFORT_SCALE.includes(e))
+            .sort((a: string, b: string) => EFFORT_SCALE.indexOf(a) - EFFORT_SCALE.indexOf(b)),
+          defaultEffort: String(r.default_effort || ""),
+        };
+      }
+    }
+  } catch { /* unknown → as configured */ }
+  reasoningMetaMemo.set(id, { until: Date.now() + (ok ? MODEL_META_TTL_MS : MODEL_META_FAIL_TTL_MS), meta });
+  return meta;
+}
+
+// The levels a model takes, without "none" (that is our `off`), weakest first.
+export const effortLevels = (meta: ReasoningMeta | null): string[] => (meta?.efforts || []).filter(e => e !== "none");
+
+// The model's level closest to `want` (a tie → the weaker one); `want` itself when the model has it or its list is unknown.
+export function snapEffort(want: string, meta: ReasoningMeta | null): string {
+  const levels = effortLevels(meta);
+  if (!want || !levels.length || levels.includes(want)) return want;
+  const wi = EFFORT_SCALE.indexOf(want);
+  let best = levels[0];
+  for (const e of levels) if (Math.abs(EFFORT_SCALE.indexOf(e) - wi) < Math.abs(EFFORT_SCALE.indexOf(best) - wi)) best = e;
+  return best;
+}
+
+// What goes into the request's `reasoning` for this call: the chat's switch + level, fitted to the model.
+//  - on: hidden thinking, at the chosen level snapped to the model's nearest ("" = the model's default);
+//  - off: `enabled:false` — unless the model can't stop thinking (or this IS the retry after it said so):
+//    then the weakest level it has (low when unknown), still hidden. `effort` is the level actually sent.
+export interface ReasoningPlan { reasoning: Record<string, unknown>; thinking: boolean; effort: string; forced: boolean }
+export function planReasoning(meta: ReasoningMeta | null, on: boolean, want: string, mandatoryRetry = false): ReasoningPlan {
+  if (mandatoryRetry || (!on && meta?.mandatory)) {
+    const effort = effortLevels(meta)[0] || "low";
+    return { reasoning: { effort, exclude: true }, thinking: true, effort, forced: true };
+  }
+  if (!on) return { reasoning: { enabled: false }, thinking: false, effort: "", forced: false };
+  const effort = snapEffort(want, meta);
+  return { reasoning: { ...(effort ? { effort } : {}), exclude: true }, thinking: true, effort, forced: false };
+}
+
 // Shared core of the OpenRouter request: headers, timeout, error handling, parsing.
 // messages — an already-assembled array (text-only or with image_url). tag — for logs.
 // Some "thinking" endpoints refuse to run without reasoning (e.g. z-ai/glm-*): HTTP 400
@@ -169,10 +239,16 @@ export async function callOpenRouter(
   // (summary 2000) can be spent entirely on thinking and the visible answer comes back EMPTY — give it room.
   // The same holds when an aux caller (explicit tight maxTokens) runs WITH reasoning (/model summary reasoning on).
   const useReasoning = reasoning ?? cfg.reasoning;
+  const want = String(effort ?? cfg.reasoning_effort ?? "");
+  const plan = planReasoning(await getReasoningMeta(cfg, model), useReasoning, want, mandatoryRetry);
   const capTok = maxTokens ?? cfg.maxTokens;
-  const lift = mandatoryRetry || (useReasoning && maxTokens !== undefined);
+  const lift = mandatoryRetry || (plan.thinking && maxTokens !== undefined);
   const maxTok = lift && Number.isFinite(capTok) && capTok > 0 ? Math.max(capTok, LLM_REASONING_RETRY_MIN_TOKENS) : capTok;
-  const eff = String(effort ?? cfg.reasoning_effort ?? "");
+  // For the journal: what this call actually asked for (and what the chat wanted, when the model made us differ).
+  const request: Record<string, unknown> = {
+    reasoning: plan.reasoning, max_tokens: Number.isFinite(maxTok) && maxTok > 0 ? maxTok : null,
+    ...(plan.forced ? { wanted: "off" } : useReasoning && want && want !== plan.effort ? { wanted: want } : {}),
+  };
   const payload = {
     model,
     messages,
@@ -182,13 +258,9 @@ export async function callOpenRouter(
     // and send it as a single message at the end.
     stream: true,
     // Controlling the "thinking" of reasoning models:
-    //  - reasoning on (default): it thinks, but we don't send the reasoning tokens (exclude).
-    //  - reasoning off: enabled:false disables the generation of reasoning (faster).
-    //  - effort (/model reasoning <level>): how hard it thinks; "" = the model's default.
-    //  - the mandatory-reasoning retry: the caller wanted it off, so think as little as allowed (effort low,
-    //    unless the chat set its own level).
-    reasoning: mandatoryRetry ? { effort: eff || "low", exclude: true }
-      : useReasoning ? { ...(eff ? { effort: eff } : {}), exclude: true } : { enabled: false },
+    // on → hidden thinking at the chat's level fitted to the model; off → enabled:false (faster), or the
+    // weakest level when the model can't stop thinking. See planReasoning.
+    reasoning: plan.reasoning,
     // Response length limit. We add the field only for a valid value > 0 — otherwise let
     // the model use its own default. Guards against overly long responses (but not against slow
     // reasoning itself).
@@ -203,7 +275,7 @@ export async function callOpenRouter(
   // response/error, finish, cost, timing. Best-effort, only when the caller passed a ctx (a chat to file it under).
   const kind = kindOpt || (tag === "req" ? "reply" : tag);
   const record = (outcome: string, x: { cost?: number; finish?: string; response?: string } = {}): Promise<void> =>
-    ctx ? traceLLM(ctx, { rid, kind, model, outcome, elapsedMs: Date.now() - startTs, cost: x.cost, finish: x.finish, messages, response: x.response ?? "" }) : Promise.resolve();
+    ctx ? traceLLM(ctx, { rid, kind, model, outcome, elapsedMs: Date.now() - startTs, cost: x.cost, finish: x.finish, messages, response: x.response ?? "", request }) : Promise.resolve();
 
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (cfg.openrouterApiKey) headers.Authorization = "Bearer " + cfg.openrouterApiKey;
@@ -237,7 +309,7 @@ export async function callOpenRouter(
       // speed, never as a requirement — so when the endpoint says reasoning can't be disabled, retry
       // ONCE with reasoning kept but excluded from the output (the same shape a normal reply uses).
       // Bounded by construction: the retry runs with useReasoning=true and never sends enabled:false again.
-      if (res.status === 400 && !useReasoning && REASONING_MANDATORY_RE.test(body)) {
+      if (res.status === 400 && !plan.thinking && REASONING_MANDATORY_RE.test(body)) {
         logLLM(cfg, tag + "_retry_reasoning", { rid, elapsed });
         llmStat({ rid, tag, model, elapsed, outcome: "retry_reasoning" });
         return callOpenRouter(cfg, messages, { tag, extraLog, ctx, modelOverride, maxTokens, reasoning: true, effort, onMeta, kind, mandatoryRetry: true });

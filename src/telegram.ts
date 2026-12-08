@@ -8,7 +8,7 @@ import { isFallbackMessage, buildAssistantItem } from "./utils";
 import { appendHistory } from "./storage";
 import { traceEvent, traceRaw } from "./trace";
 import { getAllCommands } from "./persona/registry";
-import type { Ctx, Env, TgSendResult } from "./types";
+import type { Ctx, Env, TgReplyMarkup, TgSendResult } from "./types";
 
 // All MarkdownV2 special characters that require escaping in plain text.
 export const MDV2_SPECIALS = /[_*[\]()~`>#+\-=|{}.!\\]/g;
@@ -141,13 +141,40 @@ export async function sendTyping(ctx: Ctx): Promise<void> {
   }
 }
 
-export async function sendTelegramMessage(token: string | undefined, chatId: number, text: string, replyToId: number | undefined): Promise<TgSendResult | null> {
-  const url = `https://api.telegram.org/bot${token}/sendMessage`;
-  const baseBody = {
-    chat_id: chatId,
+export async function sendTelegramMessage(token: string | undefined, chatId: number, text: string, replyToId: number | undefined, replyMarkup?: TgReplyMarkup): Promise<TgSendResult | null> {
+  return postText(token, "sendMessage", chatId, text, {
     reply_to_message_id: replyToId,
     allow_sending_without_reply: true,
-  };
+    ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
+  });
+}
+
+// Rewrites a message we sent (the /model card after a button tap), keyboard included. "Message is not modified"
+// (the tap changed nothing) counts as success — otherwise the plain-text fallback would strip the formatting.
+export async function editTelegramMessage(token: string | undefined, chatId: number, messageId: number, text: string, replyMarkup?: TgReplyMarkup): Promise<TgSendResult | null> {
+  return postText(token, "editMessageText", chatId, text, { message_id: messageId, ...(replyMarkup ? { reply_markup: replyMarkup } : {}) });
+}
+
+// Closes a button tap: Telegram shows `text` as a short toast (and stops the button's spinner). Never throws.
+export async function answerCallbackQuery(token: string | undefined, callbackId: string, text = ""): Promise<void> {
+  try {
+    await fetch(`https://api.telegram.org/bot${token}/answerCallbackQuery`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ callback_query_id: callbackId, ...(text ? { text: text.slice(0, 200) } : {}) }),
+      signal: AbortSignal.timeout(GETFILE_TIMEOUT_MS),
+    });
+  } catch (e: any) {
+    console.warn("answerCallbackQuery failed", { err: e?.message || e });
+  }
+}
+
+// The shared two-attempt text POST (sendMessage / editMessageText): MarkdownV2 first, then plain text.
+// `extra` rides in both bodies (reply target, message_id, reply_markup…).
+async function postText(token: string | undefined, method: string, chatId: number, text: string, extra: Record<string, unknown>): Promise<TgSendResult | null> {
+  const url = `https://api.telegram.org/bot${token}/${method}`;
+  const baseBody = { chat_id: chatId, ...extra };
+  const notModified = (d: any): boolean => !d?.ok && /message is not modified/i.test(String(d?.description || ""));
 
   // Normalize our lightweight markup before conversion: ** → * (bold),
   // headings ##/###/#### → bold (Telegram has no concept of headings).
@@ -170,6 +197,7 @@ export async function sendTelegramMessage(token: string | undefined, chatId: num
     });
     const data: any = await res.json().catch(() => null);
     if (data?.ok) return data;
+    if (notModified(data)) return { ...data, ok: true };
     console.warn("Telegram MarkdownV2 send failed, falling back to plain", {
       chatId,
       status: res.status,
@@ -188,6 +216,7 @@ export async function sendTelegramMessage(token: string | undefined, chatId: num
       signal: AbortSignal.timeout(GETFILE_TIMEOUT_MS),
     });
     const data: any = await res.json().catch(() => null);
+    if (notModified(data)) return { ...data, ok: true };
     if (!data?.ok) {
       console.error("Telegram plain send failed", {
         chatId,
@@ -203,7 +232,7 @@ export async function sendTelegramMessage(token: string | undefined, chatId: num
   }
 }
 
-export async function sendAndStore(ctx: Ctx, content: string, { skipHistory = false }: { skipHistory?: boolean } = {}): Promise<TgSendResult | null> {
+export async function sendAndStore(ctx: Ctx, content: string, { skipHistory = false, replyMarkup }: { skipHistory?: boolean; replyMarkup?: TgReplyMarkup } = {}): Promise<TgSendResult | null> {
   const clean = String(content)
     // Remove [from:...] prefixes wherever they appear
     .replace(/\[from:[^\]\n]*\]\s*/gi, "")
@@ -252,7 +281,8 @@ export async function sendAndStore(ctx: Ctx, content: string, { skipHistory = fa
   let lastSent: TgSendResult | null = null;
   const sendT0 = Date.now();
   for (let i = 0; i < parts.length; i++) {
-    lastSent = await sendTelegramMessage(ctx.cfg.telegramToken, ctx.chatId, parts[i], i === 0 ? ctx.replyTargetId : undefined);
+    // Buttons (the /model card) ride on the last chunk — under the end of the message.
+    lastSent = await sendTelegramMessage(ctx.cfg.telegramToken, ctx.chatId, parts[i], i === 0 ? ctx.replyTargetId : undefined, i === parts.length - 1 ? replyMarkup : undefined);
   }
   const stored = !skipHistory && !isFb && !!lastSent?.result?.message_id;
   await traceEvent(ctx, "send", { outcome: lastSent?.result?.message_id ? "ok" : "error", elapsedMs: Date.now() - sendT0, detail: { chunks: parts.length, len: outText.length, message_id: lastSent?.result?.message_id ?? null, fallback: isFb, stored } });
@@ -379,6 +409,38 @@ export async function syncBotCommands(env: Env): Promise<number> {
 // Auto-sync the menu at most once per fingerprint — called from scheduled() (cron). A KV flag keyed by the
 // fingerprint makes it idempotent: it runs once after a command-set change, then stays silent. Fail-open on
 // a KV read error (sync anyway). Without KV (shouldn't happen in prod) it just syncs each cron fire.
+// The update types the engine handles. A webhook registered with a narrower `allowed_updates` (older deploy
+// scripts used ["message","edited_message"]) never delivers button taps, so the /model buttons would silently
+// do nothing — maybeSyncWebhookUpdates widens it once per deploy, keeping the url, secret and max_connections.
+export const WEBHOOK_UPDATES = ["message", "edited_message", "callback_query"];
+
+export async function maybeSyncWebhookUpdates(env: Env): Promise<void> {
+  const token = env.TELEGRAM_BOT_TOKEN;
+  if (!token) return;
+  const key = "webhook-updates:" + WEBHOOK_UPDATES.join(",");
+  if (env.KV) { try { if (await env.KV.get(key)) return; } catch { /* KV down → check anyway */ } }
+  const api = (method: string, body?: Record<string, unknown>): Promise<any> =>
+    fetch(`https://api.telegram.org/bot${token}/${method}`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body ?? {}),
+      signal: AbortSignal.timeout(GETFILE_TIMEOUT_MS),
+    }).then(r => r.json()).catch(() => null);
+  const info = (await api("getWebhookInfo"))?.result;
+  if (!info?.url) return; // no webhook (polling / not set up) — nothing to widen, try again next deploy
+  const have: string[] | undefined = info.allowed_updates;
+  // No list = Telegram's default (every type but chat_member & co.) — taps already arrive.
+  if (have && !WEBHOOK_UPDATES.every(u => have.includes(u))) {
+    const res = await api("setWebhook", {
+      url: info.url,
+      allowed_updates: [...new Set([...have, ...WEBHOOK_UPDATES])],
+      ...(env.TELEGRAM_WEBHOOK_SECRET ? { secret_token: env.TELEGRAM_WEBHOOK_SECRET } : {}),
+      ...(info.max_connections ? { max_connections: info.max_connections } : {}),
+    });
+    if (!res?.ok) { console.warn("setWebhook (allowed_updates) failed", { description: res?.description }); return; }
+    console.log("webhook allowed_updates widened", { from: have, to: WEBHOOK_UPDATES });
+  }
+  if (env.KV) { try { await env.KV.put(key, "1", { expirationTtl: 60 * 60 * 24 * 30 }); } catch { /* best-effort */ } }
+}
+
 export async function maybeSyncBotCommands(env: Env): Promise<void> {
   if (!env.KV) { await syncBotCommands(env); return; }
   const key = "botcommands:" + botCommandsFingerprint();

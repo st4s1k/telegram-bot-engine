@@ -108,6 +108,10 @@ function defaultResponders() {
     getChat: () => jsonResp({ ok: true, result: { title: "Группа" } }),
     setMyCommands: () => jsonResp({ ok: true, result: true }),
     leaveChat: () => jsonResp({ ok: true, result: true }),
+    editMessage: () => jsonResp({ ok: true, result: { message_id: 1 } }),
+    answerCallback: () => jsonResp({ ok: true, result: true }),
+    getWebhookInfo: () => jsonResp({ ok: true, result: { url: "" } }),
+    setWebhook: () => jsonResp({ ok: true, result: true }),
   };
 }
 function resetFetch() { _calls = []; _responders = defaultResponders(); }
@@ -138,6 +142,10 @@ globalThis.fetch = async (url, opts = {}) => {
     if (u.includes("/setMyCommands")) return _responders.setMyCommands(call);
     if (u.includes("/getChat")) return _responders.getChat(call);
     if (u.includes("/leaveChat")) return _responders.leaveChat(call);
+    if (u.includes("/editMessageText")) return _responders.editMessage(call);
+    if (u.includes("/answerCallbackQuery")) return _responders.answerCallback(call);
+    if (u.includes("/getWebhookInfo")) return _responders.getWebhookInfo(call);
+    if (u.includes("/setWebhook")) return _responders.setWebhook(call);
     throw new Error("unexpected fetch: " + method + " " + u);
   };
   // Like real fetch: ac.abort(reason) → the promise rejects with that reason. Racing the response
@@ -384,4 +392,4 @@ export function photoSizes(uidBig = "big", { sameUid = false } = {}) {
 }
 
 // Shared setup before each test: a fresh fetch-mock, a clean console, the default Math.random.
-beforeEach(() => { resetFetch(); clearConsole(); restoreRandom(); });
+beforeEach(() => { resetFetch(); clearConsole(); restoreRandom(); W._resetReasoningMetaMemo(); });

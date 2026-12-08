@@ -20,7 +20,13 @@ export const PHOTO_CACHE_CAP = 50;
 // Network request timeouts.
 export const LLM_TIMEOUT_MS = 50_000;       // overall request ceiling (safeguard against hanging forever)
 // Reasoning effort levels OpenRouter accepts (`reasoning.effort`); "" in config = auto (the model's default).
-export const REASONING_EFFORTS = ["minimal", "low", "medium", "high"];
+export const REASONING_EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max"];
+// The full OpenRouter scale, weakest → strongest ("none" = no thinking); used to snap to a model's nearest level.
+export const EFFORT_SCALE = ["none", ...REASONING_EFFORTS];
+// A model's reasoning capabilities (OpenRouter /model/<id> → data.reasoning) are cached per isolate.
+export const MODEL_META_TTL_MS = 6 * 3600_000;
+export const MODEL_META_FAIL_TTL_MS = 10 * 60_000; // a failed lookup is retried sooner
+export const MODEL_META_TIMEOUT_MS = 3000;
 export const LLM_REASONING_RETRY_MIN_TOKENS = 8000; // the mandatory-reasoning retry: min max_tokens (hidden reasoning counts against it)
 export const LLM_IDLE_TIMEOUT_MS = 25_000;  // max pause WITHOUT new chunks in the stream → abort
 export const GETFILE_TIMEOUT_MS = 10_000;   // Telegram getFile

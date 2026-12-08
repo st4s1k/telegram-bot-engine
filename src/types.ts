@@ -96,6 +96,20 @@ export interface TgUpdate {
   update_id?: number;
   message?: TgMessage;
   edited_message?: TgMessage;
+  callback_query?: TgCallbackQuery;
+}
+
+// A tap on an inline button under one of our messages (the /model card).
+export interface TgCallbackQuery {
+  id: string;
+  from?: TgUser;
+  message?: TgMessage; // the message the buttons are attached to
+  data?: string;       // what we put in callback_data
+}
+
+// An inline keyboard under a message: rows of buttons; a tap sends callback_data back as a callback_query.
+export interface TgReplyMarkup {
+  inline_keyboard: { text: string; callback_data: string }[][];
 }
 
 // Telegram sendMessage response (what we actually read).
@@ -271,6 +285,8 @@ export interface Ctx {
   /** transient: the /summary handler just produced a FRESH digest (hadNew); tryCommand reads this after
    *  sending to record the sent message_id as _summaryMsgId (the "previous summary" pointer). */
   _trackSummaryMsg?: boolean;
+  /** transient: buttons a command handler wants under its reply (the /model card); tryCommand sends them */
+  _replyMarkup?: TgReplyMarkup;
   /** transient: the observability trace this ctx belongs to (one per incoming update / cron job); created on first use */
   _trace?: Trace;
   /** transient: what the reply path recalled for this message — raw query, rewritten query, dated facts (attached to the LLM trace event) */

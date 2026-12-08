@@ -71,6 +71,8 @@ export async function traceEvent(ctx: Ctx, stage: string, o: TraceOpts = {}): Pr
 export interface LLMTraceInput {
   rid: string; kind: string; model: string; outcome: string; elapsedMs: number;
   cost?: number; finish?: string; messages: LLMMessage[]; response: string;
+  /** what the call asked for: the `reasoning` object sent, max_tokens, and `wanted` when the model made it differ */
+  request?: Record<string, unknown>;
 }
 
 // Message content may be a string or (vision) an array of parts — flatten to text for the journal.
@@ -87,7 +89,8 @@ export async function traceLLM(ctx: Ctx, r: LLMTraceInput): Promise<void> {
   await traceEvent(ctx, "llm", {
     kind: r.kind, outcome: r.outcome, elapsedMs: r.elapsedMs, cost: r.cost,
     detail: {
-      rid: r.rid, model: r.model, finish: r.finish ?? null, msg_count: r.messages.length, prompt_chars: promptChars,
+      rid: r.rid, model: r.model, ...(r.request ? { request: r.request } : {}),
+      finish: r.finish ?? null, msg_count: r.messages.length, prompt_chars: promptChars,
       system: contentText(system?.content).slice(0, TRACE_SYSTEM_CAP),
       user_text: contentText(lastUser?.content).slice(0, TRACE_TEXT_CAP),
       response: String(r.response ?? "").slice(0, TRACE_RESPONSE_CAP),

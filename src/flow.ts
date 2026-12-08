@@ -9,10 +9,10 @@ import {
 } from "./utils";
 import { getChatData, flushChatData, updateHistoryMessage, appendHistory, parseJson, purgeExpiredData } from "./storage";
 import { getGlobalConfig, mergeConfig } from "./config";
-import { sendAndStore, sendTyping, reportError } from "./telegram";
+import { sendAndStore, sendTyping, reportError, editTelegramMessage, answerCallbackQuery } from "./telegram";
 import { runLLMWithHistory } from "./llm";
 import { buildReplyPrompt, buildDefaultPrompt } from "./prompts";
-import { isCommand, tryCommand, TECH_COMMANDS } from "./commands";
+import { isCommand, tryCommand, TECH_COMMANDS, handleModelCallback } from "./commands";
 import { t, tList } from "./i18n";
 import { runIncrementalSummary } from "./summary";
 import { runMemoryCuration } from "./curation";
@@ -22,7 +22,7 @@ import { recallMemories } from "./recall";
 import { startTrace, traceEvent, purgeTraces } from "./trace";
 import type { Trace } from "./trace";
 import { TRACE_DAYS } from "./constants";
-import type { BotConfig, Ctx, Env, TgMessage } from "./types";
+import type { BotConfig, Ctx, Env, TgCallbackQuery, TgMessage } from "./types";
 
 export async function handleTelegramMessage(msg: TgMessage, env: Env, isEdit: boolean = false, trace?: Trace): Promise<void> {
   const globalCfg = getGlobalConfig(env);
@@ -317,4 +317,34 @@ export function pickRandomRandomKind(cfg: BotConfig): string {
     if (r < acc) return t.name;
   }
   return "default";
+}
+
+/* ================= BUTTONS ================= */
+
+// A tap on an inline button under one of our messages (the /model card). The same load → act → flush cycle
+// as a message, but the answer is the card EDITED in place + a short toast — nothing new lands in a group.
+// Anyone in the chat may tap, as anyone may type /model. Works while paused (like commands).
+export async function handleCallbackQuery(cq: TgCallbackQuery, env: Env, trace?: Trace): Promise<void> {
+  const token = env.TELEGRAM_BOT_TOKEN;
+  const m = cq.message;
+  if (!m?.chat) { await answerCallbackQuery(token, cq.id); return; }
+  const chatData = await getChatData(m.chat.id, env);
+  const msg: TgMessage = { chat: m.chat, from: cq.from, message_id: m.message_id, text: "" };
+  const ctx = makeCtx(msg, env, mergeConfig(getGlobalConfig(env), chatData.config), chatData);
+  ctx._trace = trace || startTrace();
+  try {
+    const data = String(cq.data || "");
+    const res = data.startsWith("rz:") ? await handleModelCallback(ctx, data) : { toast: "" };
+    if (res.card) await editTelegramMessage(token, m.chat.id, m.message_id, res.card.text, res.card.markup);
+    await answerCallbackQuery(token, cq.id, res.toast);
+    await traceEvent(ctx, "route", { kind: "button", outcome: res.card ? "edit" : "toast", detail: { data } });
+  } finally {
+    if (ctx.chatData._dirty && !ctx.chatData._loadFailed) {
+      try {
+        await flushChatData(ctx.chatId, ctx.env, ctx.chatData);
+      } catch (e: any) {
+        await reportError(ctx.env, "flushChatData", e, { critical: true });
+      }
+    }
+  }
 }

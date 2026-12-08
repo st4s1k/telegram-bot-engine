@@ -1,0 +1,145 @@
+import * as H from "./harness.mjs";
+const {
+  test, describe, assert, WORKER,
+  COMMANDS, callOpenRouter, getGlobalConfig, mergeConfig, planReasoning, snapEffort,
+  makeEnv, makeMsg, makeCtxFor, jsonResp, sse, FETCH, seedChat, dbChat, DEFAULT_CHAT_DATA,
+} = H;
+
+// What OpenRouter says about a model (GET /model/<id> → data.reasoning), as seen live on 2026-12-08.
+const GLM = { mandatory: true, default_enabled: true, supported_efforts: ["max", "high", "low"], default_effort: "max" };
+const DEEPSEEK = { mandatory: false, default_enabled: true, supported_efforts: ["max", "high", "low", "none"], default_effort: "high" };
+const modelCard = (reasoning) => () => jsonResp({ data: { pricing: { prompt: "0.000001", completion: "0.000002" }, architecture: { input_modalities: ["text"] }, reasoning } });
+const meta = (r) => ({ mandatory: !!r.mandatory, efforts: r.supported_efforts.filter(e => e !== "none").sort((a, b) => ["minimal", "low", "medium", "high", "xhigh", "max"].indexOf(a) - ["minimal", "low", "medium", "high", "xhigh", "max"].indexOf(b)), defaultEffort: r.default_effort });
+
+const post = (update) => new Request("https://worker.test/", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(update) });
+const execCtx = { waitUntil() {}, passThroughOnException() {} };
+
+describe("reasoning fitted to the model", () => {
+  test("snapEffort: a level the model has stays; otherwise the nearest (tie → the weaker); unknown list → as asked", () => {
+    assert.equal(snapEffort("high", meta(GLM)), "high");
+    assert.equal(snapEffort("medium", meta(GLM)), "low");   // low / high are equally near → the weaker
+    assert.equal(snapEffort("xhigh", meta(GLM)), "high");   // high and max equally near → high
+    assert.equal(snapEffort("minimal", meta(GLM)), "low");
+    assert.equal(snapEffort("medium", null), "medium");
+  });
+
+  test("planReasoning: off on a model that can't stop thinking → its weakest level, hidden; off elsewhere → enabled:false", () => {
+    assert.deepEqual(planReasoning(meta(GLM), false, "").reasoning, { effort: "low", exclude: true });
+    assert.equal(planReasoning(meta(GLM), false, "").forced, true);
+    assert.deepEqual(planReasoning(meta(DEEPSEEK), false, "").reasoning, { enabled: false });
+    assert.deepEqual(planReasoning(meta(GLM), true, "").reasoning, { exclude: true }); // auto = the model's default
+  });
+
+  test("a mandatory model with reasoning off: ONE request (no 400 + retry), weakest level; the journal says what went out", async () => {
+    FETCH.set("model", modelCard(GLM));
+    const env = makeEnv();
+    const ctx = makeCtxFor(makeMsg({ chatId: 81 }), env);
+    await callOpenRouter(getGlobalConfig(env), [{ role: "user", content: "x" }], { ctx, reasoning: false, maxTokens: 2000, kind: "summary" });
+    const calls = FETCH.of("/chat/completions");
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0].body.reasoning, { effort: "low", exclude: true });
+    assert.equal(calls[0].body.max_tokens, 8000); // hidden thinking must not eat the digest
+    const row = await env.DB.prepare("SELECT detail FROM trace_events WHERE stage='llm' ORDER BY id DESC LIMIT 1").first();
+    const req = JSON.parse(row.detail).request;
+    assert.deepEqual(req.reasoning, { effort: "low", exclude: true });
+    assert.equal(req.max_tokens, 8000);
+    assert.equal(req.wanted, "off");
+  });
+
+  test("a level the model lacks is sent as the nearest one, and the journal keeps what the chat wanted", async () => {
+    FETCH.set("model", modelCard(GLM));
+    const env = makeEnv();
+    const ctx = makeCtxFor(makeMsg({ chatId: 82 }), env);
+    await callOpenRouter(getGlobalConfig(env), [{ role: "user", content: "x" }], { ctx, reasoning: true, effort: "medium" });
+    assert.deepEqual(FETCH.chatBody().reasoning, { effort: "low", exclude: true });
+    const row = await env.DB.prepare("SELECT detail FROM trace_events WHERE stage='llm' ORDER BY id DESC LIMIT 1").first();
+    assert.equal(JSON.parse(row.detail).request.wanted, "medium");
+  });
+});
+
+describe("/model card + buttons", () => {
+  test("the card says what the model can do and what actually goes out; buttons only for its levels, ✅ on the current", async () => {
+    FETCH.set("model", modelCard(GLM));
+    const cd = { ...DEFAULT_CHAT_DATA(), config: { model: "z-ai/glm-5.4", reasoning_effort: "medium" } };
+    const ctx = makeCtxFor(makeMsg(), makeEnv(), cd);
+    const out = await COMMANDS.model(ctx, { argText: "" });
+    assert.match(out, /модель умеет: low · high · max · по умолчанию: max · выключить нельзя/);
+    assert.match(out, /уровня medium у модели нет — уходит ближайший: low/);
+    assert.match(out, /выключить у этой модели нельзя — уходит самый слабый уровень: low/); // the summary role is off
+    const rows = ctx._replyMarkup.inline_keyboard;
+    const chatRow = rows[1].map(b => b.text);
+    assert.deepEqual(chatRow, ["✅ low", "high", "max", "авто (max)"]); // no "off": the model can't
+    assert.equal(rows[1][1].callback_data, "rz:c:high");
+    assert.equal(rows[3][0].callback_data, "rz:s:low");
+  });
+
+  test("/model reasoning <level>: a level the model lacks / off on a mandatory model are refused with what it CAN do", async () => {
+    FETCH.set("model", modelCard(GLM));
+    const cd = { ...DEFAULT_CHAT_DATA(), config: { model: "z-ai/glm-5.4" } };
+    const ctx = makeCtxFor(makeMsg(), makeEnv(), cd);
+    assert.match(await COMMANDS.model(ctx, { argText: "reasoning medium" }), /не умеет уровень medium\. Доступно: low · high · max/);
+    assert.equal(ctx.chatData.config.reasoning_effort, undefined);
+    assert.match(await COMMANDS.model(ctx, { argText: "summary reasoning off" }), /выключить нельзя/);
+    assert.match(await COMMANDS.model(ctx, { argText: "reasoning max" }), /✅ Рассуждения чата.*уровень max/);
+    assert.equal(ctx.chatData.config.reasoning_effort, "max");
+  });
+
+  test("/model <id> answers with the card of the NEW model (the switch → see its levels → tap flow)", async () => {
+    FETCH.set("model", modelCard(DEEPSEEK));
+    const ctx = makeCtxFor(makeMsg(), makeEnv());
+    const out = await COMMANDS.model(ctx, { argText: "deepseek/deepseek-v4.1-flash" });
+    assert.match(out, /установлен/);
+    assert.match(out, /`deepseek\/deepseek-v4\.1-flash`/);
+    assert.match(out, /модель умеет: low · high · max · по умолчанию: high/);
+    assert.deepEqual(ctx._replyMarkup.inline_keyboard[1].map(b => b.text), ["выкл", "low", "high", "max", "✅ авто (high)"]);
+  });
+
+  test("a tap in a group: the setting is saved, the card is edited in place, the tap answered with a toast — no new message", async () => {
+    FETCH.set("model", modelCard(GLM));
+    const env = makeEnv();
+    await seedChat(env, -500, { config: { model: "z-ai/glm-5.4" } });
+    const update = { update_id: 777, callback_query: { id: "cb1", from: { id: 5, username: "someone" }, data: "rz:s:high", message: { message_id: 42, chat: { id: -500, type: "supergroup" } } } };
+    await WORKER.fetch(post(update), env, execCtx);
+    const conf = JSON.parse((await dbChat(env, -500)).config);
+    assert.equal(conf.summary_reasoning, true);
+    assert.equal(conf.summary_reasoning_effort, "high");
+    const edit = FETCH.of("/editMessageText");
+    assert.equal(edit.length, 1);
+    assert.equal(edit[0].body.message_id, 42);
+    assert.ok(edit[0].body.reply_markup.inline_keyboard[3].some(b => b.text === "✅ high"));
+    const ans = FETCH.of("/answerCallbackQuery");
+    assert.equal(ans.length, 1);
+    assert.match(ans[0].body.text, /уровень high/);
+    assert.equal(FETCH.sends().length, 0);
+  });
+
+  test("a refused tap (off on a mandatory model) only toasts the reason; the label row just hints", async () => {
+    FETCH.set("model", modelCard(GLM));
+    const env = makeEnv();
+    await seedChat(env, -501, { config: { model: "z-ai/glm-5.4" } });
+    await WORKER.fetch(post({ update_id: 778, callback_query: { id: "cb2", from: { id: 5 }, data: "rz:c:off", message: { message_id: 43, chat: { id: -501, type: "supergroup" } } } }), env, execCtx);
+    assert.match(FETCH.of("/answerCallbackQuery")[0].body.text, /выключить нельзя/);
+    assert.notEqual(JSON.parse((await dbChat(env, -501)).config).reasoning, false);
+    await WORKER.fetch(post({ update_id: 779, callback_query: { id: "cb3", from: { id: 5 }, data: "rz:x", message: { message_id: 43, chat: { id: -501, type: "supergroup" } } } }), env, execCtx);
+    assert.match(FETCH.of("/answerCallbackQuery")[1].body.text, /Выбери уровень/);
+  });
+});
+
+describe("webhook delivers button taps", () => {
+  const { maybeSyncWebhookUpdates } = H;
+  test("a webhook subscribed only to messages is widened once (url, secret kept); then a KV flag skips the check", async () => {
+    FETCH.set("getWebhookInfo", () => jsonResp({ ok: true, result: { url: "https://bot.example/", allowed_updates: ["message", "edited_message"], max_connections: 40 } }));
+    const env = makeEnv({ TELEGRAM_WEBHOOK_SECRET: "s3" });
+    await maybeSyncWebhookUpdates(env);
+    const set = FETCH.of("/setWebhook");
+    assert.equal(set.length, 1);
+    assert.deepEqual(set[0].body, { url: "https://bot.example/", allowed_updates: ["message", "edited_message", "callback_query"], secret_token: "s3", max_connections: 40 });
+    await maybeSyncWebhookUpdates(env);
+    assert.equal(FETCH.of("/getWebhookInfo").length, 1); // remembered
+  });
+  test("Telegram's default subscription (no list) already includes taps → nothing is changed", async () => {
+    FETCH.set("getWebhookInfo", () => jsonResp({ ok: true, result: { url: "https://bot.example/" } }));
+    await maybeSyncWebhookUpdates(makeEnv());
+    assert.equal(FETCH.of("/setWebhook").length, 0);
+  });
+});

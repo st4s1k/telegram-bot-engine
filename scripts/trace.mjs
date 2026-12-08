@@ -69,6 +69,7 @@ if (cmd === "stats") {
   console.log(`#${e.id}  trace ${e.trace}  chat ${e.chat_id}  ${when(e.ts)}  +${e.ms}ms  ${brief(e)}`);
   if (e.stage === "llm") {
     console.log(`model ${d.model}  finish ${d.finish}  messages ${d.msg_count}  prompt chars ${d.prompt_chars}`);
+    if (d.request) console.log(`reasoning ${JSON.stringify(d.request.reasoning)}  max_tokens ${d.request.max_tokens}${d.request.wanted ? "  (wanted " + d.request.wanted + ")" : ""}`);
     if (d.recall) { console.log(`\n== recall: ${d.recall.raw}${d.recall.raw !== d.recall.query ? " ⟶ " + d.recall.query : ""}`); for (const f of d.recall.facts || []) console.log("  — " + f); }
     console.log("\n== user:\n" + d.user_text + "\n\n== response:\n" + d.response + "\n\n== system:\n" + d.system);
   } else {
