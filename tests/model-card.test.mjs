@@ -143,3 +143,28 @@ describe("webhook delivers button taps", () => {
     assert.equal(FETCH.of("/setWebhook").length, 0);
   });
 });
+
+describe("the joke button", () => {
+  test("«Сломать» turns the card into a fake crash screen with a running count; «Починить» brings the card back", async () => {
+    const env = makeEnv();
+    await seedChat(env, -600, { config: { model: "z-ai/glm-5.4" } });
+    const tap = (id, data) => WORKER.fetch(post({ update_id: id, callback_query: { id: "b" + id, from: { id: 5 }, data, message: { message_id: 50, chat: { id: -600, type: "supergroup" } } } }), env, execCtx);
+    const ctx = makeCtxFor(makeMsg(), makeEnv());
+    await COMMANDS.model(ctx, { argText: "" });
+    assert.equal(ctx._replyMarkup.inline_keyboard.at(-1)[0].callback_data, "rz:break");
+
+    await tap(900, "rz:break");
+    await tap(901, "rz:break");
+    const edits = FETCH.of("/editMessageText");
+    assert.match(edits[1].body.text, /сломан/);
+    assert.match(edits[1].body.text, /Поломка №2/);
+    assert.deepEqual(edits[1].body.reply_markup.inline_keyboard, [[{ text: "🩹 Починить", callback_data: "rz:fix" }]]);
+    assert.equal(JSON.parse((await dbChat(env, -600)).config).break_count, 2);
+
+    await tap(902, "rz:fix");
+    const back = FETCH.of("/editMessageText")[2].body;
+    assert.match(back.text, /Модели этого чата/);
+    assert.equal(back.reply_markup.inline_keyboard.at(-1)[0].callback_data, "rz:break");
+    assert.equal(FETCH.sends().length, 0); // all in place, nothing new in the group
+  });
+});

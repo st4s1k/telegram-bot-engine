@@ -5,7 +5,7 @@
 import { MEM_MAX_FACT_CHARS, REASONING_EFFORTS } from "./constants";
 import { t, tList, LOCALES } from "./i18n";
 import {
-  makeCtx, parseCommandAndArg, historyChars, tzParts, tzStamp, stripBotAddressing,
+  makeCtx, parseCommandAndArg, historyChars, tzParts, tzStamp, stripBotAddressing, pickOne,
 } from "./utils";
 import {
   getChatData, flushChatData, saveChatConfig, setPaused, setRole,
@@ -722,7 +722,10 @@ export async function buildModelCard(ctx: Ctx, note = ""): Promise<{ text: strin
   ];
   return {
     text: blocks.filter(Boolean).join("\n\n"),
-    markup: { inline_keyboard: [...roleKeyboard(lang, cfg, "chat", chatMeta), ...roleKeyboard(lang, cfg, "summary", sumMeta)] },
+    markup: { inline_keyboard: [
+      ...roleKeyboard(lang, cfg, "chat", chatMeta), ...roleKeyboard(lang, cfg, "summary", sumMeta),
+      [{ text: t(lang, "model_kb_break"), callback_data: "rz:break" }],
+    ] },
   };
 }
 
@@ -751,6 +754,22 @@ export async function applyReasoningChoice(ctx: Ctx, role: ReasoningRole, v: str
 
 // A tap on a /model card button → the toast text + the rebuilt card (flow.ts edits the message in place).
 export async function handleModelCallback(ctx: Ctx, data: string): Promise<{ toast: string; card?: { text: string; markup: TgReplyMarkup } }> {
+  const lang = ctx.cfg.lang;
+  // The joke button: the card turns into a fake crash screen with one way back. Nothing real breaks; the chat
+  // keeps a count (`break_count`, a reserved non-schema config key like `aliases` — mergeConfig ignores it).
+  // The lines are i18n lists, so a pack can re-voice them.
+  if (data === "rz:break") {
+    const n = (Number(ctx.chatData.config?.break_count) || 0) + 1;
+    saveChatConfig(ctx, { ...ctx.chatData.config, break_count: n });
+    return {
+      toast: pickOne(tList(lang, "model_break_toasts")),
+      card: {
+        text: t(lang, "model_broken", ctx.cfg.botName, pickOne(tList(lang, "model_broken_errors")), n),
+        markup: { inline_keyboard: [[{ text: t(lang, "model_kb_fix"), callback_data: "rz:fix" }]] },
+      },
+    };
+  }
+  if (data === "rz:fix") return { toast: pickOne(tList(lang, "model_fix_toasts")), card: await buildModelCard(ctx) };
   const m = data.match(/^rz:([cs]):([a-z]+)$/);
   if (!m) return { toast: t(ctx.cfg.lang, "model_kb_pick") };
   const r = await applyReasoningChoice(ctx, m[1] === "s" ? "summary" : "chat", m[2]);
