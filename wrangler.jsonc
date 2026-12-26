@@ -1,0 +1,34 @@
+{
+  // Generic engine config template. The engine does not deploy itself; the consuming
+  // persona-pack project maintains its own wrangler.jsonc with real resource IDs and names.
+  // Values here are placeholders for wrangler types and local dev. Replace with your own IDs.
+  "name": "telegram-bot-engine",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-10-31",
+  "observability": { "enabled": true },
+  "vars": {
+    "OPENROUTER_HOST": "https://openrouter.ai/api/v1",
+    "OPENROUTER_MODEL": "openrouter/free",
+    "ENABLE_REASONING": "true",
+    "ENABLE_VISION": "false",
+    "MAX_HISTORY_CHARS": "8000",
+    "MAX_TOKENS": "4000",
+    "ANSWER_PROB": "0.1"
+  },
+  "kv_namespaces": [
+    { "binding": "KV", "id": "REPLACE_WITH_YOUR_KV_ID" }
+  ],
+  "d1_databases": [
+    { "binding": "DB", "database_name": "telegram-bot-engine-db", "database_id": "REPLACE_WITH_YOUR_D1_ID" }
+  ],
+  "ai": { "binding": "AI" },
+  "vectorize": [
+    { "binding": "VECTORIZE", "index_name": "telegram-bot-engine-memory" }
+  ],
+  "triggers": {
+    // The daily-summary cron gate is hour===8 in BOT_TZ (default UTC), so fire at 08:00 UTC here.
+    // For a non-UTC BOT_TZ, set the UTC cron(s) to hit 08:00 LOCAL — two entries cover DST (see the
+    // deployment pack's wrangler.jsonc, e.g. "0 5"/"0 6" for Europe/Chisinau).
+    "crons": ["0 8 * * *"]
+  }
+}
