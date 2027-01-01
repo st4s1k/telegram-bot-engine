@@ -100,6 +100,7 @@ export function getGlobalConfig(env: Env): BotConfig {
     model: "", // per-chat model override (empty = openrouterModel from env is used)
     visionModel: env.OPENROUTER_VISION_MODEL || "", // model for photos (empty = same as the main one)
     summaryModel: env.OPENROUTER_SUMMARY_MODEL || "", // model for /summary (empty = same as the main one)
+    fallbackModel: env.OPENROUTER_FALLBACK_MODEL || "openrouter/free", // timeout/empty/length → retry here, reasoning off
     history_chars: num(env.MAX_HISTORY_CHARS, 8000),
     // Cap on the model's response length (tokens). Default 4000 (~10–15k Cyrillic chars).
     // 0/invalid → max_tokens is not sent in the request (the model uses its own default).

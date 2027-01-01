@@ -23,7 +23,8 @@ import { recallMemories, rewriteRecallQuery, ragRetrieveMemories } from "./recal
 import { traceEvent, listTraces, getTrace, getTraceEvent, traceLLMStats, traceStageStats } from "./trace";
 import type { TraceEventRow } from "./trace";
 import { buildDefaultPrompt } from "./prompts";
-import { sendTyping, sendAndStore, syncBotCommands, sendTelegramMessage, leaveChat } from "./telegram";
+import { sendTyping, withTyping, sendAndStore, syncBotCommands, sendTelegramMessage, leaveChat } from "./telegram";
+import { enqueueJob, queueBound } from "./queue";
 import { runIncrementalSummary } from "./summary";
 import { runMemoryCuration } from "./curation";
 import { getPersona, getAllCommands, setEngineCommands } from "./persona/registry";
@@ -479,7 +480,29 @@ const ENGINE_COMMANDS: Record<string, CommandHandler> = {
   summary: async (ctx) => {
     // Curate facts BEFORE the summary (just like the daily cron) — the single principle of "before every summary".
     // no-op if rag is off. Best-effort inside.
-    await runMemoryCuration(ctx);
+    // Queued path: curation runs in this job, the digest is a follow-up job (each gets a full consumer
+    // wall clock). Admin preview and the follow-up itself stay sequential so the caller gets the text.
+    if (queueBound(ctx.env) && !ctx._preview && !ctx._summaryFollowup) {
+      await runMemoryCuration(ctx);
+      // Flush BEFORE enqueue: the follow-up job reloads chat state and can start on another isolate
+      // immediately. The outer handleTelegramMessage flush would otherwise race that reload and the
+      // digest could miss facts / the advanced _memUptoId.
+      if (ctx.chatData._dirty && !ctx.chatData._loadFailed) {
+        await flushChatData(ctx.chatId, ctx.env, ctx.chatData);
+        ctx.chatData._dirty = false;
+      }
+      const queued = await enqueueJob(ctx.env, {
+        t: "summary",
+        id: `sum-${ctx.chatId}-${ctx.msg.message_id}`,
+        traceId: ctx._trace?.id || "",
+        msg: ctx.msg,
+      });
+      if (queued) return null; // tryCommand stays silent; the follow-up job posts the digest
+      // Enqueue failed: finish the digest in this same invocation (15 min consumer wall).
+      // Curation already ran — do not run it a second time.
+    } else if (!ctx._summaryFollowup) {
+      await runMemoryCuration(ctx);
+    }
 
     const today = tzParts((ctx.msg?.date ? ctx.msg.date * 1000 : Date.now()), ctx.cfg.timezone).day;
     if (ctx.chatData._cmdDay !== today) {
@@ -671,19 +694,22 @@ export function isCommand(t: string): boolean {
 
 export async function tryCommand(mode: CommandMode, ctx: Ctx): Promise<boolean> {
   if (!isCommand(mode.type)) return false;
-  if (LLM_COMMANDS.has(mode.type)) await sendTyping(ctx);
-  const cmdT0 = Date.now();
-  const out = await COMMANDS[mode.type](ctx, mode);
-  await traceEvent(ctx, "command", { kind: mode.type, outcome: out != null && String(out).trim() ? "reply" : "silent", elapsedMs: Date.now() - cmdT0, detail: { argLen: (mode.argText || "").length, replyLen: out ? String(out).length : 0 } });
-  // The handler may return null/empty (e.g. /admin for a non-admin) — then we stay silent.
-  if (out != null && String(out).trim()) {
-    const res = await sendAndStore(ctx, out, { skipHistory: TECH_COMMANDS.has(mode.type), replyMarkup: ctx._replyMarkup });
-    // /summary on a fresh digest: remember the message we just posted as the "previous summary" pointer,
-    // so the next summary can deep-link back to it (the handler set _trackSummaryMsg; see ENGINE_COMMANDS.summary).
-    if (ctx._trackSummaryMsg && res?.result?.message_id) {
-      ctx.chatData._summaryMsgId = res.result.message_id;
-      ctx.chatData._dirty = true;
+  const run = async () => {
+    const cmdT0 = Date.now();
+    const out = await COMMANDS[mode.type](ctx, mode);
+    await traceEvent(ctx, "command", { kind: mode.type, outcome: out != null && String(out).trim() ? "reply" : "silent", elapsedMs: Date.now() - cmdT0, detail: { argLen: (mode.argText || "").length, replyLen: out ? String(out).length : 0 } });
+    // The handler may return null/empty (e.g. /admin for a non-admin) — then we stay silent.
+    if (out != null && String(out).trim()) {
+      const res = await sendAndStore(ctx, out, { skipHistory: TECH_COMMANDS.has(mode.type), replyMarkup: ctx._replyMarkup });
+      // /summary on a fresh digest: remember the message we just posted as the "previous summary" pointer,
+      // so the next summary can deep-link back to it (the handler set _trackSummaryMsg; see ENGINE_COMMANDS.summary).
+      if (ctx._trackSummaryMsg && res?.result?.message_id) {
+        ctx.chatData._summaryMsgId = res.result.message_id;
+        ctx.chatData._dirty = true;
+      }
     }
-  }
+  };
+  if (LLM_COMMANDS.has(mode.type)) await withTyping(ctx, run);
+  else await run();
   return true;
 }

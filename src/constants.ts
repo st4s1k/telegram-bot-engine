@@ -17,8 +17,21 @@ export const HISTORY_HARD_CAP_ITEMS = 500;
 export const SUMMARY_BACKLOG_CAP = 5000;
 // How many image descriptions to keep cached per chat (to avoid describing them again).
 export const PHOTO_CACHE_CAP = 50;
-// Network request timeouts.
-export const LLM_TIMEOUT_MS = 50_000;       // overall request ceiling (safeguard against hanging forever)
+// Network request timeouts. Per-kind hard caps: a reasoning model can think for minutes; the webhook
+// no longer waits on the LLM (work runs in the Queue consumer, 15 min wall), so the caps sit well
+// under that ceiling rather than under Telegram's ~60s webhook wait.
+export const LLM_TIMEOUT_MS = 120_000;              // reply / preview / vision / pack commands
+export const LLM_TIMEOUT_SUMMARY_MS = 300_000;      // /summary, daily digest, fact curation
+export const LLM_TIMEOUT_REWRITE_MS = 8_000;        // recall query rewrite (also wrapped by RAG_REWRITE_TIMEOUT_MS)
+export const LLM_IDLE_TIMEOUT_MS = 25_000;          // max pause WITHOUT new chunks in the stream → abort
+export const LLM_IDLE_TIMEOUT_LONG_MS = 60_000;     // summary/curation: thinking can pause between chunks
+export const TYPING_INTERVAL_MS = 4_000;            // Telegram typing lasts ~5s; refresh while the model thinks
+export const DEDUP_TTL_SEC = 900;                   // cover queue delay + a long job (was 300, sized for a 50s webhook)
+export const JOB_DONE_TTL_SEC = 3600;               // queue at-least-once: skip a job we already finished
+// Hidden reasoning counts against max_tokens on most providers. Reserve this many tokens ON TOP of the
+// visible answer cap so reasoning cannot consume the whole budget and leave finish=length with empty content.
+export const LLM_REASONING_TOKEN_RESERVE = 24_000;
+export const LLM_QUEUE_BINDING = "LLM_QUEUE";
 // Reasoning effort levels OpenRouter accepts (`reasoning.effort`); "" in config = auto (the model's default).
 export const REASONING_EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max"];
 // The full OpenRouter scale, weakest → strongest ("none" = no thinking); used to snap to a model's nearest level.
@@ -34,7 +47,6 @@ export const BREAK_DURATION_MS = 30 * 60_000;
 export const MEMORY_CARD_PAGE = 6;
 export const CHAT_ADMIN_TTL_MS = 5 * 60_000;
 export const LLM_REASONING_RETRY_MIN_TOKENS = 8000; // the mandatory-reasoning retry: min max_tokens (hidden reasoning counts against it)
-export const LLM_IDLE_TIMEOUT_MS = 25_000;  // max pause WITHOUT new chunks in the stream → abort
 export const GETFILE_TIMEOUT_MS = 10_000;   // Telegram getFile
 // Delimiter between the image description and the bot's reply in a vision response.
 export const PHOTO_DELIM = "|||";

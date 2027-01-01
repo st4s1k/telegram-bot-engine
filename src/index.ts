@@ -12,6 +12,9 @@ import "./persona/active";
 import { handleTelegramMessage, handleCallbackQuery, runDailySummaries } from "./flow";
 import { reportError, maybeSyncBotCommands, maybeSyncWebhookUpdates } from "./telegram";
 import { startTrace, traceRaw } from "./trace";
+import { enqueueJob, queueBound, type LlmJob } from "./queue";
+import { handleQueueBatch } from "./jobs";
+import { DEDUP_TTL_SEC } from "./constants";
 import type { Env, TgUpdate } from "./types";
 
 // Once-per-ISOLATE memo for the menu self-sync below. A deploy spins up fresh isolates (flag = false), so
@@ -75,20 +78,32 @@ export default {
         const dKey = "dedup:" + updateId;
         try {
           if (await env.KV.get(dKey)) { await traceRaw(env, msg.chat.id, trace, "dedup", { outcome: "skipped" }); return new Response("ok"); } // already processed
-          // TTL of 5 minutes: Telegram doesn't retry longer than that, and there's no point hoarding flags.
-          await env.KV.put(dKey, "1", { expirationTtl: 300 });
+          // TTL covers queue delay + a long reasoning job (Telegram itself retries within minutes).
+          await env.KV.put(dKey, "1", { expirationTtl: DEDUP_TTL_SEC });
         } catch (e: any) {
           console.warn("dedup check failed", { err: e?.message || e });
         }
       }
 
-      // IMPORTANT: process SYNCHRONOUSLY (await), not via ctx.waitUntil.
-      // With waitUntil the background task may be aborted before the LLM reply
-      // manages to go out to Telegram (the model responded, but sendMessage didn't run).
-      // Synchronous processing keeps the worker alive until the end. Telegram waits for a
-      // webhook response ~60s — we fit within that as long as the LLM timeout (LLM_TIMEOUT_MS) is smaller.
+      // Ack quickly: Telegram retries a webhook that stays open ~60s. waitUntil only lasts 30s
+      // after the response, so long reasoning cannot live on the fetch invocation. When LLM_QUEUE
+      // is bound, enqueue the update and return 200; the consumer (15 min wall) does the LLM work.
+      // Unbound (tests / a deployment that has not created the queue yet) → process inline as before.
       // We swallow errors so as to always return 200 (otherwise Telegram will send a duplicate).
       try {
+        if (queueBound(env)) {
+          const queued = await enqueueJob(env, {
+            t: "tg",
+            id: updateId !== undefined ? "u" + updateId : trace.id,
+            isEdit,
+            traceId: trace.id,
+            msg,
+          });
+          if (queued) {
+            await traceRaw(env, msg.chat.id, trace, "queue", { kind: "enqueued", outcome: "ok" });
+            return new Response("ok");
+          }
+        }
         await handleTelegramMessage(msg, env, isEdit, trace);
       } catch (e: any) {
         await reportError(env, "handleTelegramMessage", e, { critical: true });
@@ -96,6 +111,10 @@ export default {
       return new Response("ok");
     }
     return new Response("Telegram ↔ OpenRouter worker (TS) is running.");
+  },
+
+  async queue(batch: MessageBatch<LlmJob>, env: Env, _ctx: ExecutionContext): Promise<void> {
+    await handleQueueBatch(batch, env);
   },
 
   // Cron Triggers (wrangler.jsonc triggers.crons, set by the deployment). A thin wrapper:
@@ -137,4 +156,6 @@ export * from "./curation";
 export * from "./cards";
 export * from "./commands";
 export * from "./flow";
+export * from "./queue";
+export * from "./jobs";
 export * from "./persona/registry";
