@@ -3,7 +3,6 @@
   "main": "src/index.ts",
   "compatibility_date": "2025-10-31",
   "observability": { "enabled": true },
-  "limits": { "cpu_ms": 300000 },
   "vars": {
     "OPENROUTER_HOST": "https://openrouter.ai/api/v1",
     "OPENROUTER_MODEL": "openrouter/free",
