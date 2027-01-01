@@ -1,26 +1,10 @@
-/**
- * Shared harness for the `*.test.mjs` test files in this folder (`tests/`).
- *
- * Re-exports src/index.ts (the barrel, via `export *`) + Vitest (test/describe/beforeEach) and
- * an assert-shim over `expect`, plus mocks (in-memory KV, a stubbed globalThis.fetch,
- * an SSE builder) and factories (makeEnv/makeMsg/makeCtxFor/...). Each `*.test.mjs` imports
- * everything from here in one line; test bodies use the familiar `assert.*` unchanged.
- *
- * Tests are plain Vitest (node environment), offline on mocks. The assert-shim avoids
- * rewriting ~530 assertions: `assert.equal/ok/deepEqual/match/notEqual/throws` → `expect`.
- *
- * FETCH is a stable singleton: its state (_calls/_responders) is reset in beforeEach,
- * but the object itself is not recreated, so `const { FETCH } = ...` in test files is safe.
- */
-
 import { beforeEach, expect } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
 import * as W from "../src/index.ts";
 
-// --- re-export for test files ---
 export { test, describe, beforeEach } from "vitest";
-// assert-shim: maps node:assert/strict → vitest expect (only the methods actually needed).
+
 export const assert = {
   equal: (a, b, msg) => expect(a, msg).toBe(b),
   strictEqual: (a, b, msg) => expect(a, msg).toBe(b),
@@ -32,22 +16,16 @@ export const assert = {
 };
 export * from "../src/index.ts";
 export { default as WORKER } from "../src/index.ts";
-// The engine (src/index.ts) is persona-free — the harness does not re-export pack content. Persona-specific
-// tests (which live in the pack repo and are staged alongside) import pack symbols directly from src/persona/_pack/.
-// The engine no longer exports fallback strings as constants — they live in the ACTIVE persona. The
-// reference test deployment runs in Russian (makeEnv defaults BOT_LANG="ru"), so we
-// resolve the fallbacks at "ru" — exactly what callOpenRouter returns at the default test cfg.lang.
+
 export const FALLBACK_LLM_ERROR = W.getPersonaTexts("ru").fallbackError;
 export const FALLBACK_NO_CREDITS = W.getPersonaTexts("ru").fallbackNoCredits;
 
-// --- console: silence the worker's expected noise, collect it into a buffer for checks ---
 export const CONSOLE = { log: [], warn: [], error: [] };
 console.log = (...a) => CONSOLE.log.push(a.map(String).join(" "));
 console.warn = (...a) => CONSOLE.warn.push(a.map(String).join(" "));
 console.error = (...a) => CONSOLE.error.push(a.map(String).join(" "));
 export function clearConsole() { CONSOLE.log = []; CONSOLE.warn = []; CONSOLE.error = []; }
 
-// --- Math.random stub: a queue of values, then the last one repeats ---
 const _randOrig = Math.random;
 export function stubRandom(...values) {
   let i = 0;
@@ -55,7 +33,6 @@ export function stubRandom(...values) {
 }
 export function restoreRandom() { Math.random = _randOrig; }
 
-// --- fetch-mock responses ---
 export function jsonResp(obj, { ok = true, status = 200 } = {}) {
   return { ok, status, async json() { return obj; }, async text() { return JSON.stringify(obj); } };
 }
@@ -65,7 +42,7 @@ function concatBytes(chunks) {
   for (const c of chunks) { out.set(c, off); off += c.length; }
   return out;
 }
-// A stream of predefined Uint8Array chunks (to test buffering of incomplete SSE lines).
+
 export function streamResp(chunks, { ok = true, status = 200 } = {}) {
   let i = 0;
   return {
@@ -74,7 +51,7 @@ export function streamResp(chunks, { ok = true, status = 200 } = {}) {
     async text() { return new TextDecoder().decode(concatBytes(chunks)); },
   };
 }
-// An SSE chat/completions response built from deltas + optional usage.cost. raw — replace the whole body.
+
 export function sse(deltas, { cost, ok = true, status = 200, raw, splitAcrossChunks = false } = {}) {
   const lines = [];
   for (const d of deltas) {
@@ -86,13 +63,12 @@ export function sse(deltas, { cost, ok = true, status = 200, raw, splitAcrossChu
   const text = (raw !== undefined ? raw : lines.join("\n")) + "\n";
   const bytes = new TextEncoder().encode(text);
   if (splitAcrossChunks) {
-    const mid = Math.floor(bytes.length / 2); // split exactly in the middle: an SSE line spans two read() calls
+    const mid = Math.floor(bytes.length / 2);
     return streamResp([bytes.slice(0, mid), bytes.slice(mid)], { ok, status });
   }
   return streamResp([bytes], { ok, status });
 }
 
-// --- fetch router: a stable FETCH singleton, state reset in beforeEach ---
 let _msgIdSeq = 5000;
 let _calls = [];
 let _responders = defaultResponders();
@@ -124,7 +100,7 @@ export const FETCH = {
   sends() { return _calls.filter(c => c.url.includes("/sendMessage")); },
   chatBody() { return _calls.find(c => c.url.includes("/chat/completions"))?.body; },
 };
-// newFetch() resets state and returns the same stable FETCH (for resetting inside a test).
+
 export function newFetch() { resetFetch(); return FETCH; }
 globalThis.fetch = async (url, opts = {}) => {
   const u = String(typeof url === "string" ? url : url?.url ?? url);
@@ -152,8 +128,7 @@ globalThis.fetch = async (url, opts = {}) => {
     if (u.includes("/getChat")) return _responders.getChat(call);
     throw new Error("unexpected fetch: " + method + " " + u);
   };
-  // Like real fetch: ac.abort(reason) → the promise rejects with that reason. Racing the response
-  // against the abort makes the idle/hard timeout testable (see llm.test "idle timeout").
+
   const sig = opts.signal;
   if (!sig) return respond();
   if (sig.aborted) throw sig.reason;
@@ -163,7 +138,6 @@ globalThis.fetch = async (url, opts = {}) => {
   ]);
 };
 
-// --- in-memory KV ---
 export function makeKV(initial = {}, { pageSize = Infinity } = {}) {
   const store = new Map(Object.entries(initial));
   const puts = [];
@@ -186,9 +160,6 @@ export function makeKV(initial = {}, { pageSize = Infinity } = {}) {
   };
 }
 
-// --- D1 (DB) over node:sqlite: a real SQLite engine (the same one D1 uses in prod), shimming the D1Database API. ---
-// Apply ALL migrations in name order (0001, 0002, …) — like `wrangler d1 migrations apply`,
-// so the tests see the same schema as prod (new columns from 0002+, etc.).
 const MIG_DIR = new URL("../migrations/", import.meta.url);
 const D1_MIGRATIONS = readdirSync(MIG_DIR)
   .filter(f => f.endsWith(".sql"))
@@ -215,10 +186,6 @@ export function makeD1() {
   };
 }
 
-// --- Workers AI (env.AI): a deterministic embedding for tests ---
-// The vector = a histogram of character codes across `dim` buckets, L2-normalized: similar texts →
-// close vectors (cosine), which is enough to check top-K ordering. dim=8 is independent of
-// the prod dimension (1024) — in tests only the relative ordering matters, not the semantics.
 export function makeAI({ dim = 8 } = {}) {
   const embed = (text) => {
     const v = new Array(dim).fill(0);
@@ -233,8 +200,7 @@ export function makeAI({ dim = 8 } = {}) {
     async run(model, inputs) {
       calls.push({ model, inputs });
       const text = inputs?.text;
-      // bge-m3 prod contract: the `text` field is required. A regression to a different key ({prompt:...})
-      // should fail in tests, not return a garbage embedding of an empty string.
+
       if (text === undefined || text === null) throw new Error("makeAI: missing inputs.text");
       const arr = Array.isArray(text) ? text : [text];
       return { shape: [arr.length, dim], data: arr.map(embed) };
@@ -242,12 +208,8 @@ export function makeAI({ dim = 8 } = {}) {
   };
 }
 
-// --- Vectorize (env.VECTORIZE): an in-memory index with cosine search ---
-// Faithfully reproduces prod semantics: namespace filter BEFORE metadata, top-K by cosine,
-// metadata returned only when returnMetadata ('all'/'indexed'/true), values — when returnValues
-// (a forgotten flag surfaces as a failing test). insert throws on a duplicate id, upsert overwrites.
 export function makeVectorize(seed = []) {
-  const store = new Map(); // id → { id, values, metadata, namespace }
+  const store = new Map();
   for (const v of seed) store.set(v.id, v);
   const cos = (a, b) => {
     let dot = 0, na = 0, nb = 0;
@@ -291,8 +253,6 @@ export function makeVectorize(seed = []) {
   };
 }
 
-// Seed curated chat FACTS (parallel to addMemory) — for long-term-memory recall tests.
-// items: [{ mem_id, text, source? }]. The vector id and namespace follow the prod rules (mem:/m<id>:).
 export function seedMemories(env, id, items = []) {
   for (const it of items) {
     const vid = W.memVectorId(id, it.mem_id);
@@ -305,13 +265,11 @@ export function seedMemories(env, id, items = []) {
   }
 }
 
-// Read chat facts from D1 (for assertions).
 export async function dbMemories(env, id) {
   const r = await env.DB.prepare("SELECT id, text, source FROM memories WHERE chat_id=? ORDER BY id").bind(String(id)).all();
   return (r.results || []).map(x => ({ id: Number(x.id), text: x.text, source: x.source }));
 }
 
-// Seed a chat into D1 (state + history rows) — a replacement for the old kvInit for storage tests.
 export async function seedChat(env, id, cd = {}) {
   await W.flushChatData(id, env, { ...W.DEFAULT_CHAT_DATA(), ...cd });
   const hist = cd.history || [];
@@ -323,7 +281,6 @@ export async function seedChat(env, id, cd = {}) {
   }
 }
 
-// Read chat history/state from D1 (for assertions).
 export async function dbHistory(env, id) {
   const r = await env.DB.prepare("SELECT role, content, meta FROM messages WHERE chat_id=? ORDER BY id").bind(String(id)).all();
   return (r.results || []).map(x => ({ role: x.role, content: x.content, ...(x.meta ? { meta: JSON.parse(x.meta) } : {}) }));
@@ -332,7 +289,6 @@ export async function dbChat(env, id) {
   return env.DB.prepare("SELECT * FROM chats WHERE chat_id=?").bind(String(id)).first();
 }
 
-// --- factories ---
 export function makeEnv(over = {}, kvInit = {}, kvOpts = {}) {
   const kv = makeKV(kvInit, kvOpts);
   const env = {
@@ -345,13 +301,13 @@ export function makeEnv(over = {}, kvInit = {}, kvOpts = {}) {
     OPENROUTER_MODEL: "test/model",
     BOT_USERNAME: "testbot",
     BOT_NAME: "Bot",
-    ADMIN_USERNAMES: "admin", // the engine doesn't hardcode a default admin; we set a generic one in the test env
-    BOT_LANG: "ru", // reference test deployment runs in Russian; the en default is covered separately
+    ADMIN_USERNAMES: "admin",
+    BOT_LANG: "ru",
     ...over,
   };
   env._kv = kv;
   env._db = env.DB;
-  env._ai = env.AI;   // points to the current AI (including one overridden via over)
+  env._ai = env.AI;
   env._vec = env.VECTORIZE;
   return env;
 }
@@ -395,5 +351,4 @@ export function photoSizes(uidBig = "big", { sameUid = false } = {}) {
   ];
 }
 
-// Shared setup before each test: a fresh fetch-mock, a clean console, the default Math.random.
 beforeEach(() => { resetFetch(); clearConsole(); restoreRandom(); W._resetReasoningMetaMemo(); W._resetAdminMemo(); });

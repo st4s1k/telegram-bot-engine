@@ -1,22 +1,14 @@
-/**
- * Domain types for the worker. Described according to their actual use in the code.
- * Telegram types are intentionally partial — we take only the fields we actually read.
- */
 import type { Trace } from "./trace";
 
-/* ===================== Cloudflare env ===================== */
-
-// All environment variables the worker reads (getGlobalConfig + buildCommandRegex).
-// KVNamespace — global type from worker-configuration.d.ts (wrangler types).
 export interface Env {
-  KV: KVNamespace; // general-purpose KV: update dedup flags, etc. (keys namespaced by prefix)
+  KV: KVNamespace;
   DB: D1Database;
-  AI: Ai;             // Workers AI — embeddings for long-term memory (RAG)
-  VECTORIZE: Vectorize; // Vectorize index for semantic memory
+  AI: Ai;
+  VECTORIZE: Vectorize;
   LLM_QUEUE?: Queue;
 
   TELEGRAM_BOT_TOKEN?: string;
-  TELEGRAM_WEBHOOK_SECRET?: string; // if set, the fetch handler requires Telegram's X-Telegram-Bot-Api-Secret-Token header to match
+  TELEGRAM_WEBHOOK_SECRET?: string;
   OPENROUTER_API_KEY?: string;
   OPENROUTER_PROVISIONING_KEY?: string;
   OPENROUTER_HOST?: string;
@@ -28,29 +20,26 @@ export interface Env {
   MAX_HISTORY_CHARS?: string;
   MAX_TOKENS?: string;
   ENABLE_RAG?: string;
-  ENABLE_RAG_REWRITE?: string; // recall query rewrite from chat context (default on)
+  ENABLE_RAG_REWRITE?: string;
   RAG_TOP_K?: string;
   RAG_MIN_SCORE?: string;
   BOT_USERNAME?: string;
   BOT_NAME?: string;
-  ADMIN_USERNAMES?: string; // CSV list of admin usernames (without @); empty — no admins
-  ADMIN_CHAT_IDS?: string;  // CSV list of chat_id for failure alerts (reportError critical); empty — log only
-  ADMIN_USER_IDS?: string;  // CSV list of admin Telegram user ids (immutable account ids) — preferred over ADMIN_USERNAMES
+  ADMIN_USERNAMES?: string;
+  ADMIN_CHAT_IDS?: string;
+  ADMIN_USER_IDS?: string;
   LLM_LOG?: string;
-  TRACE_LOG?: string; // observability journal in D1 (trace_events); default on, "false" turns it off
+  TRACE_LOG?: string;
   ANSWER_PROB?: string;
   ENABLE_VISION?: string;
   ENABLE_REASONING?: string;
   VISION_DETAIL?: string;
   VISION_HD_WORDS?: string;
-  BOT_LANG?: string; // default language of the engine's UI strings (ru/en); defaults to ru
-  BOT_TZ?: string;   // IANA timezone for history timestamps + the daily-summary cron gate; defaults to UTC
-  RETENTION_DAYS?: string; // deployment-wide data retention: history+facts older than N days are purged by the daily cron; 0/unset = keep forever
-  // The persona pack reads ITS OWN env variables (switches/probabilities) via a cast of env —
-  // the engine neither types nor names them.
-}
+  BOT_LANG?: string;
+  BOT_TZ?: string;
+  RETENTION_DAYS?: string;
 
-/* ===================== Telegram (partial) ===================== */
+}
 
 export interface TgUser {
   id?: number;
@@ -92,7 +81,7 @@ export interface TgMessage {
   sticker?: TgSticker;
   reply_to_message?: TgMessage;
   media_group_id?: string | number;
-  date?: number; // message unix time (sec) — for the daily /summary boundary in the configured timezone
+  date?: number;
 }
 
 export interface TgUpdate {
@@ -102,27 +91,22 @@ export interface TgUpdate {
   callback_query?: TgCallbackQuery;
 }
 
-// A tap on an inline button under one of our messages (the /model card).
 export interface TgCallbackQuery {
   id: string;
   from?: TgUser;
-  message?: TgMessage; // the message the buttons are attached to
-  data?: string;       // what we put in callback_data
+  message?: TgMessage;
+  data?: string;
 }
 
-// An inline keyboard under a message: rows of buttons; a tap sends callback_data back as a callback_query.
 export interface TgReplyMarkup {
   inline_keyboard: { text: string; callback_data: string }[][];
 }
 
-// Telegram sendMessage response (what we actually read).
 export interface TgSendResult {
   ok?: boolean;
   description?: string;
   result?: { message_id?: number };
 }
-
-/* ===================== Chat history and state ===================== */
 
 export type Role = "user" | "assistant";
 
@@ -134,9 +118,9 @@ export interface HistoryMeta {
   name?: string;
   media_group_id?: string;
   photo_key?: string;
-  ts?: number; // send time in unix ms (created_at) — for showing the time in history; set on load
-  broken?: boolean; // legacy (before `mode`): said while the chat was "broken" — hidden from the model once mended
-  mode?: string;    // said in a non-normal mode (prompts.modeSignature) — hidden from the model in any other mode
+  ts?: number;
+  broken?: boolean;
+  mode?: string;
 }
 
 export interface HistoryItem {
@@ -145,17 +129,14 @@ export interface HistoryItem {
   meta?: HistoryMeta;
 }
 
-// A curated long-term-memory fact (a row of the memories table).
 export interface Memory {
   id: number;
   chat_id: string;
   text: string;
-  source: string; // 'auto' | 'manual'
+  source: string;
   created_at: number;
 }
 
-// A message in an OpenRouter request. content — a string (text) or an array of parts
-// (text + image_url) for vision requests.
 export interface LLMContentPart {
   type: string;
   text?: string;
@@ -166,24 +147,15 @@ export interface LLMMessage {
   content: string | LLMContentPart[];
 }
 
-// Per-chat setting overrides (scalar keys from CONFIG_SCHEMA), accessed dynamically by key. Plus the
-// reserved `aliases` key — a per-chat username(lowercase)→display-name map set by /alias. It is NOT a
-// /config scalar: mergeConfig copies only CONFIG_SCHEMA keys, so `aliases` never leaks into the effective
-// BotConfig; the name resolvers read it straight off chatData.config (see chatAliases() in utils.ts).
 export interface ChatConfig {
   [key: string]: string | number | boolean | Record<string, string> | undefined;
   aliases?: Record<string, string>;
 }
 
-// Per-chat PERSONA state — a generic JSON slot whose schema is defined by the pack itself (PersonaPack.stateSchema).
-// The engine stores/loads it as opaque JSON and applies defaults from the schema; what's inside (levels,
-// counters, any plugin state) is unknown to the engine.
 export type PersonaState = Record<string, unknown>;
 
-// PERSISTED chat state — exactly the columns of the `chats` table (written with a single UPSERT in flushChatData,
-// read in getChatData). The underscore on some fields is historical, it does NOT mean «private/runtime».
 export interface ChatState {
-  /** generic persona state (JSON slot; schema comes from the pack). The engine does not interpret the contents. */
+
   personaState: PersonaState;
   role: string | null;
   paused: boolean;
@@ -192,42 +164,35 @@ export interface ChatState {
   spend: number;
   spendCount: number;
   _name: string;
-  /** text of the last /summary digest (mixed into the prompt as «already known — do not repeat») */
+
   _summary: string;
-  /** Telegram message_id of the LAST summary message we POSTED in this chat (0 = none yet). Each fresh
-   *  digest deep-links back to it ("previous summary"); supergroups only — see appendPrevSummaryLink. */
+
   _summaryMsgId: number;
-  /** boundary of the last DAILY (cron) summary: the max messages.id included in it */
+
   _dailyUptoId: number;
-  /** boundary of the last COMMAND /summary: max messages.id (reset every day) */
+
   _cmdUptoId: number;
-  /** Date (YYYY-MM-DD, configured timezone) of the last command summary — for the daily reset of _cmdUptoId */
+
   _cmdDay: string;
-  /** boundary of the last FACT CURATION: the max messages.id that went through extraction (on reply) */
+
   _memUptoId: number;
 }
 
-// In-memory working copy for the duration of an update: persisted state + history window + transient flags.
-// The history window is NOT persisted from here — messages are written write-through to the `messages` table.
 export interface ChatData extends ChatState {
   history: HistoryItem[];
-  /** transient: the state has changed and must be flushed at the end of the update */
+
   _dirty?: boolean;
-  /** transient: reading state from D1 failed → this is a default stub; do NOT flush (otherwise we'd overwrite the row with defaults) */
+
   _loadFailed?: boolean;
-  /** legacy chat-name field (migrated into _name) */
+
   title?: string;
 }
-
-/* ===================== Config and context ===================== */
 
 export interface CmdRegexEntry {
   type: string;
   re: RegExp;
 }
 
-// Merged config (getGlobalConfig + mergeConfig). The index signature is for dynamic
-// cfg[key] access in buildConfigHelp/setConfigParam.
 export interface BotConfig {
   telegramToken?: string;
   openrouterApiKey?: string;
@@ -252,19 +217,18 @@ export interface BotConfig {
   adminUsernames: string[];
   adminUserIds: number[];
   llmLog: boolean;
-  lang: string; // language of the engine's UI strings (ru/en); the persona localizes its own texts separately
-  timezone: string; // IANA timezone (env BOT_TZ, default UTC) for history timestamps + the daily-summary cron gate
-  retentionDays: number; // deployment-wide retention window in days (env RETENTION_DAYS); 0 = keep forever
+  lang: string;
+  timezone: string;
+  retentionDays: number;
   random: boolean;
   answer_prob: number;
-  // Persona switches and probabilities (*_prob) are provided by the persona pack (getGlobalConfig mixes in
-  // defaults); they are read dynamically via cfg[key] through the index signature below.
+
   vision: boolean;
   reasoning: boolean;
   visionDetail: string;
   visionHdWords: string[];
   _cmdRegex: CmdRegexEntry[];
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+
   [key: string]: any;
 }
 
@@ -285,17 +249,15 @@ export interface Ctx {
   visualKind: VisualKind | null;
   stickerEmoji: string;
   photoFromReply: boolean;
-  /** transient: ctx is an /admin chat <id> preview in ANOTHER chat; write-through side effects (memory
-   *  curation, etc.) must be suppressed so we don't write into the target chat (flush is skipped anyway) */
+
   _preview?: boolean;
-  /** transient: the /summary handler just produced a FRESH digest (hadNew); tryCommand reads this after
-   *  sending to record the sent message_id as _summaryMsgId (the "previous summary" pointer). */
+
   _trackSummaryMsg?: boolean;
-  /** transient: buttons a command handler wants under its reply (the /model card); tryCommand sends them */
+
   _replyMarkup?: TgReplyMarkup;
-  /** transient: the observability trace this ctx belongs to (one per incoming update / cron job); created on first use */
+
   _trace?: Trace;
-  /** transient: what the reply path recalled for this message — raw query, rewritten query, dated facts (attached to the LLM trace event) */
+
   _recall?: { raw: string; query: string; facts: string[] };
   _summaryFollowup?: boolean;
 }
@@ -305,19 +267,17 @@ export interface CommandMode {
   argText: string;
 }
 
-// Metadata of a config-schema entry.
 export interface ConfigMeta {
   type: "bool" | "float" | "int" | "string";
   desc: string;
   min?: number;
   max?: number;
-  /** string keys: the allowed values (anything else is rejected); `auto` stores "" = the default */
+
   values?: string[];
-  /** the one-tap choices the settings card offers for this key (int/float/string); free typing still works */
+
   choices?: (string | number)[];
 }
 
-// A visual extracted from a message (photo/sticker).
 export interface Visual {
   kind: VisualKind;
   photos: TgPhotoSize[] | null;

@@ -8,14 +8,14 @@ const {
 const post = (update) => new Request("https://worker.test/", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(update) });
 const execCtx = { waitUntil() {}, passThroughOnException() {} };
 let seq = 5000;
-// A tap on a card in chat `chatId` by user `from`; returns the toast, the edited card (if any) and whether it closed.
+
 async function tap(env, chatId, data, from = { id: 7, username: "stas", first_name: "Стас" }, type = "supergroup") {
   const before = { edits: FETCH.of("/editMessageText").length, answers: FETCH.of("/answerCallbackQuery").length, dels: FETCH.of("/deleteMessage").length };
   await WORKER.fetch(post({ update_id: ++seq, callback_query: { id: "q" + seq, from, data, message: { message_id: 77, chat: { id: chatId, type } } } }), env, execCtx);
   const edit = FETCH.of("/editMessageText")[before.edits]?.body;
   return {
     toast: FETCH.of("/answerCallbackQuery")[before.answers]?.body?.text || "",
-    text: (edit?.text || "").replace(/\\(.)/g, "$1"), // the card as people read it (MarkdownV2 escapes off)
+    text: (edit?.text || "").replace(/\\(.)/g, "$1"),
     rows: edit?.reply_markup?.inline_keyboard || [],
     closed: FETCH.of("/deleteMessage").length > before.dels,
   };
@@ -111,8 +111,8 @@ describe("/memory — the card", () => {
     const del = r.rows.flat().find(b => b.text === "🗑 8");
     r = await tap(env, -903, del.callback_data);
     assert.match(r.text, /Удалить этот факт\?/);
-    assert.equal((await listMemories(env, -903)).length, 8); // not yet
-    r = await tap(env, -903, r.rows[0][0].callback_data);    // «Да, удалить»
+    assert.equal((await listMemories(env, -903)).length, 8);
+    r = await tap(env, -903, r.rows[0][0].callback_data);
     assert.equal(r.toast, "Факт удалён.");
     assert.equal((await listMemories(env, -903)).length, 7);
   });
@@ -124,10 +124,10 @@ describe("/memory — the card", () => {
     assert.ok(datas(r.rows).includes("mm:f:history"));
     r = await tap(env, -904, "mm:f:history");
     assert.match(r.text, /Точно забыть: \*История\*/);
-    assert.equal((await dbHistory(env, -904)).length, 1); // not yet
+    assert.equal((await dbHistory(env, -904)).length, 1);
     r = await tap(env, -904, "mm:fy:history");
     assert.equal((await dbHistory(env, -904)).length, 0);
-    assert.equal((await dbChat(env, -904)).role, "зек"); // only the history
+    assert.equal((await dbChat(env, -904)).role, "зек");
   });
 });
 
@@ -154,7 +154,7 @@ describe("settings_admins_only — in a group only the chat's admins change thin
     let r = await tap(env, -906, "cf:t:random");
     assert.match(r.toast, /только админы/);
     assert.equal((await conf(env, -906)).random, undefined);
-    r = await tap(env, -906, "cf:home"); // looking is fine
+    r = await tap(env, -906, "cf:home");
     assert.ok(datas(r.rows).includes("cf:g:0"));
 
     const member = makeCtxFor(makeMsg({ chatId: -906, chatType: "supergroup", username: "rando" }), env, { ...DEFAULT_CHAT_DATA(), config: { settings_admins_only: true } });

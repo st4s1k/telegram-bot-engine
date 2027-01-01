@@ -1,4 +1,3 @@
-// Hybrid recall (src/recall.ts): query rewrite from chat context → vector + lexical (RRF) → dated facts.
 import {
   test, describe, assert,
   makeEnv, makeCtxFor, makeMsg, seedMemories, dbMemories,
@@ -24,9 +23,9 @@ describe("recall · lexical side", () => {
       { id: 3, text: "Стас работает разработчиком промышленных программ", created_at: 30 },
       { id: 4, text: "Алёна в отпуске, вернётся в сентябре", created_at: 40 },
     ];
-    assert.deepEqual(lexicalRank("где Алёна в отпуске", facts), [4, 1]); // both stems; tie → newer first
-    assert.deepEqual(lexicalRank("работа", facts), [3]);                 // 1-stem query: 1 match is enough
-    assert.deepEqual(lexicalRank("что нового", facts), []);              // nothing but stop-words / no hit
+    assert.deepEqual(lexicalRank("где Алёна в отпуске", facts), [4, 1]);
+    assert.deepEqual(lexicalRank("работа", facts), [3]);
+    assert.deepEqual(lexicalRank("что нового", facts), []);
   });
 });
 
@@ -50,7 +49,7 @@ describe("recall · hybrid retrieval + dates", () => {
 
   test("lexical rescue: a name/jargon fact the vector side misses is found by stems", async () => {
     const env = ragEnv();
-    // rag_min_score above 1 → the vector side returns nothing; only the lexical ranking can find anything
+
     const ctx = makeCtxFor(makeMsg({ chatId: 302, text: "x" }), env, { ...DEFAULT_CHAT_DATA(), config: { rag_min_score: 1.01 } });
     await addMemory(ctx, "Алёна в отпуске в Полоцке", "auto");
     await addMemory(ctx, "Стас работает разработчиком промышленных программ", "auto");
@@ -66,8 +65,8 @@ describe("recall · hybrid retrieval + dates", () => {
     await addMemory(ctx, "Стас любит сыр", "auto");
     await addMemory(ctx, "Алёна в отпуске в Полоцке", "auto");
     const out = await ragRetrieveMemories(ctx, "где Алёна в отпуске");
-    assert.equal(out.length, 2); // rag_top_k
-    assert.ok(out[0].endsWith("Алёна в отпуске в Полоцке"), out.join(" | ")); // vector hit + 2 lexical stems
+    assert.equal(out.length, 2);
+    assert.ok(out[0].endsWith("Алёна в отпуске в Полоцке"), out.join(" | "));
     assert.equal(new Set(out).size, out.length);
   });
 
@@ -110,13 +109,13 @@ describe("recall · query rewrite from chat context", () => {
     const calls = FETCH.of("/chat/completions");
     assert.equal(calls.length, 2);
     const rw = calls[0].body;
-    assert.ok(rw.messages[0].content.includes("поисковый запрос"), rw.messages[0].content); // the rag_rewrite prompt
+    assert.ok(rw.messages[0].content.includes("поисковый запрос"), rw.messages[0].content);
     assert.equal(rw.model, "cheap/model");
     assert.equal(rw.max_tokens, 100);
-    assert.ok(rw.messages.some(m => m.role === "user" && m.content.includes("болят зубы")));    // context shown
-    assert.ok(rw.messages.at(-1).content.includes("а что у него с зубами?"));                   // the message itself
-    assert.equal(env._ai.calls.at(-1).inputs.text[0], "Стас зубы стоматолог");                  // quotes stripped, used for the embed
-    const sys = calls[1].body.messages[0].content;                                              // the reply saw the dated fact
+    assert.ok(rw.messages.some(m => m.role === "user" && m.content.includes("болят зубы")));
+    assert.ok(rw.messages.at(-1).content.includes("а что у него с зубами?"));
+    assert.equal(env._ai.calls.at(-1).inputs.text[0], "Стас зубы стоматолог");
+    const sys = calls[1].body.messages[0].content;
     assert.ok(/\[\d{4}-\d{2}-\d{2}\] Стас проходил лечение у стоматолога/.test(sys), sys);
   });
 

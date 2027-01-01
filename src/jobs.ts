@@ -1,4 +1,3 @@
-/* ================= QUEUE CONSUMER ================= */
 import { handleTelegramMessage, runDailyChatPhase } from "./flow";
 import { COMMANDS, TECH_COMMANDS } from "./commands";
 import { getChatData, flushChatData } from "./storage";

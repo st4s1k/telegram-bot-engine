@@ -1,7 +1,7 @@
 import * as H from "./harness.mjs";
 const {
   test, describe, assert, WORKER,
-  // worker.js — functions and constants
+
   toMarkdownV2, sendTelegramMessage, sendAndStore, isFallbackMessage,
   dedupeHistory, collapseConsecutiveDuplicates, trimHistoryByChars, historyChars,
   appendHistory, updateHistoryMessage,
@@ -26,15 +26,10 @@ const {
   handleTelegramMessage, COMMANDS, LLM_COMMANDS, TECH_COMMANDS,
   RANDOM_HANDLERS,
   TELEGRAM_MSG_LIMIT, HISTORY_HARD_CAP_ITEMS, FALLBACK_LLM_ERROR, FALLBACK_NO_CREDITS,
-  // harness
+
   makeEnv, makeMsg, makeKV, makeCtxFor, photoSizes, sse, jsonResp, streamResp,
   stubRandom, restoreRandom, CONSOLE, clearConsole, FETCH, newFetch,
 } = H;
-
-
-/* ====================================================================== */
-/* =====================  CONFIG  ====================================== */
-/* ====================================================================== */
 
 describe("getGlobalConfig", () => {
   test("defaults", () => {
@@ -42,18 +37,18 @@ describe("getGlobalConfig", () => {
     assert.equal(cfg.random, true);
     assert.equal(cfg.answer_prob, 0.1);
     assert.equal(cfg.history_chars, 8000);
-    assert.equal(cfg.vision, false);      // off by default
-    assert.equal(cfg.reasoning, true);    // on by default
+    assert.equal(cfg.vision, false);
+    assert.equal(cfg.reasoning, true);
     assert.equal(cfg.visionDetail, "low");
     assert.equal(cfg.botName, "Bot");
-    assert.equal(cfg.botId, 123456);      // from the token
+    assert.equal(cfg.botId, 123456);
     assert.deepEqual(cfg.visionHdWords, ["присмотрись"]);
   });
 
   test("language default: makeEnv is ru (test deployment); unset BOT_LANG → en (engine default)", () => {
-    assert.equal(getGlobalConfig(makeEnv()).lang, "ru");                        // reference test deployment
-    assert.equal(getGlobalConfig(makeEnv({ BOT_LANG: undefined })).lang, "en"); // engine default = English
-    assert.deepEqual(getGlobalConfig(makeEnv({ BOT_LANG: undefined })).visionHdWords, ["zoom"]); // en locale default
+    assert.equal(getGlobalConfig(makeEnv()).lang, "ru");
+    assert.equal(getGlobalConfig(makeEnv({ BOT_LANG: undefined })).lang, "en");
+    assert.deepEqual(getGlobalConfig(makeEnv({ BOT_LANG: undefined })).visionHdWords, ["zoom"]);
   });
 
   test("env parsing: bool/number/vision/reasoning/detail/hd-words", () => {
@@ -80,11 +75,10 @@ describe("getGlobalConfig", () => {
   test("memoization by env: same env → same reference, different env → different config", () => {
     const env = makeEnv();
     const a = getGlobalConfig(env);
-    assert.equal(getGlobalConfig(env), a);          // repeated call with the same env — from cache
-    assert.notEqual(getGlobalConfig(makeEnv()), a); // different env → separate config
+    assert.equal(getGlobalConfig(env), a);
+    assert.notEqual(getGlobalConfig(makeEnv()), a);
   });
 });
-
 
 describe("mergeConfig", () => {
   test("applies only schema keys; model/vision_model/summary_model are mapped to camelCase", () => {
@@ -110,7 +104,6 @@ describe("mergeConfig", () => {
   });
 });
 
-
 describe("max_tokens (response-length limit)", () => {
   test("getGlobalConfig: default 4000, env MAX_TOKENS overrides, garbage → default", () => {
     assert.equal(getGlobalConfig(makeEnv()).maxTokens, 4000);
@@ -122,10 +115,10 @@ describe("max_tokens (response-length limit)", () => {
     const g = getGlobalConfig(makeEnv());
     const m = mergeConfig(g, { max_tokens: 8000 });
     assert.equal(m.maxTokens, 8000);
-    assert.equal(m.max_tokens, 8000); // snake = effective (for buildConfigHelp)
+    assert.equal(m.max_tokens, 8000);
     const def = mergeConfig(g, {});
     assert.equal(def.maxTokens, 4000);
-    assert.equal(def.max_tokens, 4000); // without override — default, not undefined
+    assert.equal(def.max_tokens, 4000);
   });
 
   test("schema bounds 256–65536 (parseConfigValue)", () => {
@@ -133,8 +126,8 @@ describe("max_tokens (response-length limit)", () => {
     assert.equal(parseConfigValue(meta, "4000").ok, true);
     assert.equal(parseConfigValue(meta, "256").ok, true);
     assert.equal(parseConfigValue(meta, "65536").ok, true);
-    assert.equal(parseConfigValue(meta, "100").ok, false);   // < min
-    assert.equal(parseConfigValue(meta, "70000").ok, false); // > max
+    assert.equal(parseConfigValue(meta, "100").ok, false);
+    assert.equal(parseConfigValue(meta, "70000").ok, false);
   });
 
   test("/config max_tokens <N>: valid is saved, out of bounds — error", () => {
@@ -151,21 +144,20 @@ describe("max_tokens (response-length limit)", () => {
   });
 });
 
-
 describe("/config <group> (single section)", () => {
   test("findConfigGroup matches by cfg_group_* suffix and by localized label", () => {
-    assert.equal(findConfigGroup("ru", "rag"), "cfg_group_rag");   // suffix
-    assert.equal(findConfigGroup("en", "RAG"), "cfg_group_rag");   // case-insensitive
+    assert.equal(findConfigGroup("ru", "rag"), "cfg_group_rag");
+    assert.equal(findConfigGroup("en", "RAG"), "cfg_group_rag");
     assert.equal(findConfigGroup("ru", "nope"), null);
     assert.equal(findConfigGroup("ru", ""), null);
   });
 
   test("buildConfigGroupHelp renders only that section's keys + a hint", () => {
     const out = buildConfigGroupHelp(getGlobalConfig(makeEnv()), {}, "cfg_group_rag");
-    assert.ok(out.includes("rag_top_k"));    // a key from the rag group
+    assert.ok(out.includes("rag_top_k"));
     assert.ok(out.includes("rag_min_score"));
-    assert.ok(!out.includes("answer_prob")); // a key from a DIFFERENT group is absent
-    assert.ok(out.includes("/config"));      // the change/all-sections hint
+    assert.ok(!out.includes("answer_prob"));
+    assert.ok(out.includes("/config"));
   });
 
   test("COMMANDS.config: `/config rag` (no value) → the rag section, no value is set", async () => {
@@ -173,7 +165,7 @@ describe("/config <group> (single section)", () => {
     const out = await COMMANDS.config(ctx, { type: "config", argText: "rag" });
     assert.ok(out.includes("Сколько фактов вспоминать"));
     assert.ok(ctx._replyMarkup.inline_keyboard.flat().some(b => b.callback_data.startsWith("cf:v:rag_top_k:")));
-    assert.equal(ctx.chatData.config.rag, undefined); // not toggled
+    assert.equal(ctx.chatData.config.rag, undefined);
   });
 
   test("COMMANDS.config: `/config rag on` (with value) still sets the key", async () => {
@@ -183,12 +175,11 @@ describe("/config <group> (single section)", () => {
   });
 });
 
-
 describe("parseConfigValue", () => {
-  const bool = CONFIG_SCHEMA.random;       // bool
-  const flt = CONFIG_SCHEMA.answer_prob;   // float
-  const intt = CONFIG_SCHEMA.history_chars; // int 500..100000
-  const str = CONFIG_SCHEMA.model;          // string
+  const bool = CONFIG_SCHEMA.random;
+  const flt = CONFIG_SCHEMA.answer_prob;
+  const intt = CONFIG_SCHEMA.history_chars;
+  const str = CONFIG_SCHEMA.model;
 
   test("bool: on/off/вкл/выкл/1/0 + error", () => {
     assert.deepEqual(parseConfigValue(bool, "on"), { ok: true, value: true });
@@ -200,11 +191,11 @@ describe("parseConfigValue", () => {
 
   test("value aliases are locale-specific (RU aliases only under ru)", () => {
     assert.deepEqual(parseConfigValue(bool, "вкл", "ru"), { ok: true, value: true });
-    assert.equal(parseConfigValue(bool, "вкл", "en").ok, false);          // RU bool-alias rejected in en
-    assert.deepEqual(parseConfigValue(bool, "on", "en"), { ok: true, value: true }); // universal works everywhere
-    assert.deepEqual(parseConfigValue(str, "сброс", "ru"), { ok: true, value: "" });  // RU reset-alias → reset
-    assert.equal(parseConfigValue(str, "сброс", "en").value, "сброс");    // in en it is just a literal value
-    assert.deepEqual(parseConfigValue(str, "reset", "en"), { ok: true, value: "" });  // universal reset everywhere
+    assert.equal(parseConfigValue(bool, "вкл", "en").ok, false);
+    assert.deepEqual(parseConfigValue(bool, "on", "en"), { ok: true, value: true });
+    assert.deepEqual(parseConfigValue(str, "сброс", "ru"), { ok: true, value: "" });
+    assert.equal(parseConfigValue(str, "сброс", "en").value, "сброс");
+    assert.deepEqual(parseConfigValue(str, "reset", "en"), { ok: true, value: "" });
   });
 
   test("float: range 0..1", () => {
@@ -216,20 +207,19 @@ describe("parseConfigValue", () => {
 
   test("int: min/max bounds", () => {
     assert.deepEqual(parseConfigValue(intt, "8000"), { ok: true, value: 8000 });
-    assert.equal(parseConfigValue(intt, "100").ok, false);     // < 500
-    assert.equal(parseConfigValue(intt, "200000").ok, false);  // > 100000
+    assert.equal(parseConfigValue(intt, "100").ok, false);
+    assert.equal(parseConfigValue(intt, "200000").ok, false);
   });
 
   test("string: reset/off/- → empty; spaces and length — error", () => {
     assert.deepEqual(parseConfigValue(str, "reset"), { ok: true, value: "" });
     assert.deepEqual(parseConfigValue(str, "сброс", "ru"), { ok: true, value: "" });
     assert.deepEqual(parseConfigValue(str, "a/b"), { ok: true, value: "a/b" });
-    assert.equal(parseConfigValue(str, "a b").ok, false);          // space
-    assert.equal(parseConfigValue(str, "x".repeat(200)).ok, false); // length
-    assert.equal(parseConfigValue(str, "").ok, false);              // empty
+    assert.equal(parseConfigValue(str, "a b").ok, false);
+    assert.equal(parseConfigValue(str, "x".repeat(200)).ok, false);
+    assert.equal(parseConfigValue(str, "").ok, false);
   });
 });
-
 
 describe("setConfigParam", () => {
   test("unknown key → error message", () => {
@@ -245,17 +235,12 @@ describe("setConfigParam", () => {
   });
 });
 
-
-/* ====================================================================== */
-/* =====================  COMMAND PARSING  ============================= */
-/* ====================================================================== */
-
 describe("parseCommandAndArg / buildCommandRegex", () => {
   const cfg = getGlobalConfig(makeEnv());
 
   test("non-command → {type:'llm'}; a partial match is not treated as a command", () => {
     assert.equal(parseCommandAndArg("просто текст", cfg).type, "llm");
-    assert.equal(parseCommandAndArg("/helpme", cfg).type, "llm"); // no \\s|$ boundary
+    assert.equal(parseCommandAndArg("/helpme", cfg).type, "llm");
     assert.equal(parseCommandAndArg("", cfg).type, "llm");
   });
 
@@ -263,10 +248,9 @@ describe("parseCommandAndArg / buildCommandRegex", () => {
     const env = makeEnv();
     const a = buildCommandRegex(env, "testbot");
     const b = buildCommandRegex(env, "testbot");
-    assert.equal(a, b); // same object from cache
+    assert.equal(a, b);
   });
 });
-
 
 describe("audit: getGlobalConfig edge cases", () => {
   test("botId = null for a token without a colon and for an empty token", () => {
@@ -294,10 +278,9 @@ describe("audit: getGlobalConfig edge cases", () => {
   });
 });
 
-
 describe("audit: mergeConfig edge cases", () => {
   test("empty string model does NOT overwrite openrouterModel", () => {
-    const g = getGlobalConfig(makeEnv()); // openrouterModel = test/model
+    const g = getGlobalConfig(makeEnv());
     const m = mergeConfig(g, { model: "" });
     assert.equal(m.model, "");
     assert.equal(m.openrouterModel, "test/model");
@@ -308,7 +291,6 @@ describe("audit: mergeConfig edge cases", () => {
     assert.equal(m.visionModel, "v/env");
   });
 });
-
 
 describe("audit: setConfigParam message formats", () => {
   test("float is set, the message contains meta.desc", () => {
@@ -336,7 +318,6 @@ describe("audit: setConfigParam message formats", () => {
   });
 });
 
-
 describe("audit: parseConfigValue bounds and variants", () => {
   test("float/int bounds", () => {
     const flt = CONFIG_SCHEMA.answer_prob, intt = CONFIG_SCHEMA.history_chars;
@@ -347,7 +328,7 @@ describe("audit: parseConfigValue bounds and variants", () => {
   });
   test("bool branch does NOT trim spaces; string reset variants off/default/-", () => {
     const b = CONFIG_SCHEMA.random, s = CONFIG_SCHEMA.model;
-    assert.equal(parseConfigValue(b, " on ").ok, false); // bool only does toLowerCase, no trim
+    assert.equal(parseConfigValue(b, " on ").ok, false);
     assert.equal(parseConfigValue(b, "on").ok, true);
     for (const v of ["off", "default", "-"]) assert.deepEqual(parseConfigValue(s, v), { ok: true, value: "" });
   });
@@ -367,7 +348,7 @@ describe("i18n: /config lang (engine UI strings)", () => {
     assert.ok(out.includes("🎭 Role:"));
     assert.ok(out.includes("Paused"));
     assert.ok(out.includes("Settings: /config"));
-    assert.ok(!out.includes("🎭 Роль:")); // the Russian engine label does not leak through
+    assert.ok(!out.includes("🎭 Роль:"));
   });
   test("BOT_LANG sets the default language", () => {
     const ctx = makeCtxFor(makeMsg({ chatType: "private" }), makeEnv({ BOT_LANG: "en" }), DEFAULT_CHAT_DATA());

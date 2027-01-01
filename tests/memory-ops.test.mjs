@@ -1,9 +1,3 @@
-// Memory RECONCILIATION: curation speaks an operation protocol (ADD / UPDATE <id>) so long-term memory is
-// not append-only — a fact that changed is UPDATEd in place instead of piling up next to its newer
-// version. There is NO DELETE: an LLM pass never removes a fact (only a human does — /memory del/forget).
-// Plain lines still mean ADD (a model that ignores the protocol degrades to the old behaviour). Manual
-// facts are protected from LLM passes. There is no list-only "consolidation" pass any more (it invented
-// the passage of time and glued people together) — every UPDATE is grounded in new messages.
 import {
   test, describe, assert,
   makeEnv, makeCtxFor, makeMsg, seedChat, dbMemories,
@@ -16,10 +10,6 @@ import {
 const ragEnv = () => makeEnv({ ENABLE_RAG: "true" });
 const runMemory = async (ctx, text) => COMMANDS.memory(ctx, parseCommandAndArg(text, ctx.cfg));
 const K = (id, text, source = "auto") => ({ id, text, source });
-
-/* ====================================================================== */
-/* =====================  parseMemoryOps (protocol)  ==================== */
-/* ====================================================================== */
 
 describe("parseMemoryOps · protocol", () => {
   test("ADD / UPDATE are parsed; keywords are case-insensitive", () => {
@@ -69,9 +59,9 @@ describe("parseMemoryOps · protocol", () => {
 
   test("ADD dedups against known facts and within the batch; capped at maxAdds", () => {
     const ops = parseMemoryOps("ADD: a\nADD: A\nADD: known\nb\nc\nd\ne\nf\ng", [K(1, "known")]);
-    assert.deepEqual(ops.adds, ["a", "b", "c", "d", "e"]); // 5 = MEM_MAX_FACTS_PER_RUN
+    assert.deepEqual(ops.adds, ["a", "b", "c", "d", "e"]);
     const zero = parseMemoryOps("ADD: a\nUPDATE 1: known, corrected", [K(1, "known")], "en", 0);
-    assert.deepEqual(zero.adds, []);      // maxAdds=0 → no invented facts
+    assert.deepEqual(zero.adds, []);
     assert.deepEqual(zero.updates, [{ id: 1, text: "known, corrected" }]);
   });
 
@@ -109,7 +99,7 @@ describe("parseMemoryOps · protocol", () => {
     const long = "Стас принимает фенибут по назначению врача (500 мг утром и 500 мг в обед), плюс глицин и 3 мг мелатонина перед сном.";
     const known = [K(1, long), K(2, "Лиза любит сыр"), K(3, "Лиза обожает сыр")];
     const ops = parseMemoryOps(`UPDATE 1: Стас принимает фенибут, глицин и мелатонин.\nUPDATE 2: Лиза любит сыр (очень)\nUPDATE 3: Лиза любит сыр`, known, "en", 0);
-    assert.deepEqual(ops.updates, [{ id: 2, text: "Лиза любит сыр (очень)" }]); // 1 skipped (shrunk), 3 no-op (text exists)
+    assert.deepEqual(ops.updates, [{ id: 2, text: "Лиза любит сыр (очень)" }]);
   });
 
   test("parseExtractedFacts (legacy wrapper) is unchanged in behaviour", () => {
@@ -117,10 +107,6 @@ describe("parseMemoryOps · protocol", () => {
     assert.deepEqual(parseExtractedFacts("новый", ["новый"]), []);
   });
 });
-
-/* ====================================================================== */
-/* =====================  storage: updateMemory / deleteMemory  ========= */
-/* ====================================================================== */
 
 describe("storage · updateMemory / deleteMemory", () => {
   test("updateMemory rewrites the row text in place and re-embeds under the SAME vector id", async () => {
@@ -135,8 +121,8 @@ describe("storage · updateMemory / deleteMemory", () => {
     assert.deepEqual(rows.map(r => r.text), ["Вася таксует"]);
     const after = env._vec.store.get(vid);
     assert.equal(after.metadata.text, "Вася таксует");
-    assert.notEqual(JSON.stringify(after.values), JSON.stringify(before.values)); // re-embedded
-    assert.equal(env._vec.store.size, 1);            // no orphan vector
+    assert.notEqual(JSON.stringify(after.values), JSON.stringify(before.values));
+    assert.equal(env._vec.store.size, 1);
   });
 
   test("updateMemory keeps the source (manual stays manual)", async () => {
@@ -156,7 +142,7 @@ describe("storage · updateMemory / deleteMemory", () => {
     const foreign = await addMemory(other, "b", "auto");
     assert.equal(await updateMemory(ctx, id, ""), false);
     assert.equal(await updateMemory(ctx, id, "a"), false);
-    assert.equal(await updateMemory(ctx, foreign, "hijack"), false); // chat-scoped
+    assert.equal(await updateMemory(ctx, foreign, "hijack"), false);
     assert.equal((await dbMemories(env, 53))[0].text, "b");
   });
 
@@ -180,13 +166,9 @@ describe("storage · updateMemory / deleteMemory", () => {
     assert.equal(await deleteMemory(ctx, id), true);
     assert.equal((await dbMemories(env, 55)).length, 0);
     assert.equal(env._vec.store.has(memVectorId(55, id)), false);
-    assert.equal(await deleteMemory(ctx, id), false); // already gone
+    assert.equal(await deleteMemory(ctx, id), false);
   });
 });
-
-/* ====================================================================== */
-/* =====================  runMemoryCuration applies ops  ================ */
-/* ====================================================================== */
 
 describe("runMemoryCuration · reconciles instead of appending", () => {
   const seedTwo = async (env, chatId) => {
@@ -209,7 +191,7 @@ describe("runMemoryCuration · reconciles instead of appending", () => {
     assert.deepEqual(rows.map(r => r.text).sort(), ["Вася едет в отпуск в мае", "Вася не любит отпуска", "Вася таксует"].sort());
     assert.equal(env._vec.store.size, 3);
     assert.equal(env._vec.store.get(memVectorId(60, job)).metadata.text, "Вася таксует");
-    assert.equal(env._vec.store.has(memVectorId(60, trip)), true); // an LLM pass never deletes
+    assert.equal(env._vec.store.has(memVectorId(60, trip)), true);
     assert.equal(ctx.chatData._memUptoId, 2);
   });
 
@@ -229,7 +211,7 @@ describe("runMemoryCuration · reconciles instead of appending", () => {
     const { ctx } = await seedTwo(env, 62);
     FETCH.set("chat", () => sse(["Вася таксует\nВася не едет в отпуск"]));
     await runMemoryCuration(ctx);
-    assert.equal((await dbMemories(env, 62)).length, 4); // 2 old + 2 new (append-only fallback)
+    assert.equal((await dbMemories(env, 62)).length, 4);
   });
 
   test("manual facts survive an LLM pass that tries to delete/rewrite them", async () => {
@@ -246,11 +228,11 @@ describe("runMemoryCuration · reconciles instead of appending", () => {
     const env = ragEnv();
     await seedChat(env, 64, { history: [{ role: "user", content: "a" }, { role: "user", content: "b" }] });
     const ctx = makeCtxFor(makeMsg({ chatId: 64 }), env, { ...DEFAULT_CHAT_DATA() });
-    // 45 facts: the first 5 fall outside the MEM_KNOWN_SHOWN=40 window the model sees
+
     for (let i = 0; i < 45; i++) await addMemory(ctx, "fact " + i, "auto");
     FETCH.set("chat", () => sse(["ADD: fact 0\nADD: fact 44\nADD: brand new"]));
     await runMemoryCuration(ctx);
-    assert.equal((await dbMemories(env, 64)).length, 46); // only "brand new" got in
+    assert.equal((await dbMemories(env, 64)).length, 46);
   });
 
   test("LLM fallback → nothing applied, boundary NOT advanced", async () => {
@@ -263,8 +245,6 @@ describe("runMemoryCuration · reconciles instead of appending", () => {
     assert.equal(ctx.chatData._memUptoId, 0);
   });
 
-  // The live failure modes of the removed list-only consolidation (2026-09-15): DELETE with a pair, a bare DELETE,
-  // a merge-UPDATE onto an unrelated fact. None of that can touch the store through the extraction pass either.
   test("DELETE lines and a merge-UPDATE onto an unrelated fact leave every fact intact", async () => {
     const env = ragEnv();
     await seedChat(env, 66, { history: [{ role: "user", content: "a" }, { role: "user", content: "b" }] });
@@ -278,10 +258,6 @@ describe("runMemoryCuration · reconciles instead of appending", () => {
     assert.equal(env._vec.store.size, 4);
   });
 });
-
-/* ====================================================================== */
-/* =====================  applyMemoryOps  =============================== */
-/* ====================================================================== */
 
 describe("applyMemoryOps", () => {
   test("updates then adds; counts what actually went through", async () => {
@@ -307,10 +283,6 @@ describe("applyMemoryOps", () => {
     assert.deepEqual((await dbMemories(env, 90)).map(r => r.text), ids.map((_, i) => "f" + i + " corrected"));
   });
 });
-
-/* ====================================================================== */
-/* =====================  /memory consolidate is gone  ================== */
-/* ====================================================================== */
 
 describe("/memory consolidate no longer exists", () => {
   test("`/memory consolidate` and the old RU alias fall through to the unknown-subcommand path; no LLM call", async () => {

@@ -1,7 +1,7 @@
 import * as H from "./harness.mjs";
 const {
   test, describe, assert, WORKER,
-  // worker.js — functions and constants
+
   toMarkdownV2, sendTelegramMessage, sendAndStore, isFallbackMessage,
   dedupeHistory, collapseConsecutiveDuplicates, trimHistoryByChars, historyChars,
   appendHistory, updateHistoryMessage,
@@ -24,16 +24,11 @@ const {
   handleTelegramMessage, COMMANDS, LLM_COMMANDS, TECH_COMMANDS,
   RANDOM_HANDLERS,
   TELEGRAM_MSG_LIMIT, HISTORY_HARD_CAP_ITEMS, FALLBACK_LLM_ERROR, FALLBACK_NO_CREDITS,
-  // harness
+
   buildSummaryPrompt, makeEnv, makeMsg, makeKV, makeCtxFor, photoSizes, sse, jsonResp, streamResp,
   stubRandom, restoreRandom, CONSOLE, clearConsole, FETCH, newFetch,
   seedChat, dbChat, dbHistory,
 } = H;
-
-
-/* ====================================================================== */
-/* =====================  PROMPTS  ===================================== */
-/* ====================================================================== */
 
 describe("prompts", () => {
   test("buildVisionPrompt contains the PHOTO_DELIM separator", () => {
@@ -47,11 +42,6 @@ describe("prompts", () => {
     assert.ok(buildSummaryPrompt(ctx).includes("HH:MM"));
   });
 });
-
-
-/* ====================================================================== */
-/* =====================  CTX / VISUAL  ================================= */
-/* ====================================================================== */
 
 describe("visualFromMsg / makeCtx", () => {
   test("photo → kind photo", () => {
@@ -143,15 +133,10 @@ describe("visualFromMsg / makeCtx", () => {
     const out = albumContext(ctx, "K1");
     assert.ok(out.includes("1 из 2"));
     assert.ok(out.includes("второй кадр"));
-    // single frame → empty
+
     assert.equal(albumContext(makeCtxFor(makeMsg({ text: "x" }), env, DEFAULT_CHAT_DATA()), "K1"), "");
   });
 });
-
-
-/* ====================================================================== */
-/* =====================  STORAGE (KV)  ============================== */
-/* ====================================================================== */
 
 describe("getChatData / flushChatData", () => {
   test("empty KV → default structure", async () => {
@@ -169,12 +154,12 @@ describe("getChatData / flushChatData", () => {
     await seedChat(env, 9, {
       history: [
         { role: "user", content: "a", meta: { message_id: 1 } },
-        { role: "user", content: "a", meta: { message_id: 1 } }, // duplicate → OR IGNORE
+        { role: "user", content: "a", meta: { message_id: 1 } },
       ],
       personaState: { mood: 2 }, role: "x", paused: true, spend: 0.5, spendCount: 3,
     });
     const cd = await getChatData(9, env);
-    assert.equal(cd.history.length, 1); // dedup
+    assert.equal(cd.history.length, 1);
     assert.equal(cd.personaState.mood, 2);
     assert.equal(cd.spend, 0.5);
     assert.equal(cd.role, "x");
@@ -188,7 +173,7 @@ describe("getChatData / flushChatData", () => {
     assert.equal(row.name, "new");
     assert.equal(JSON.parse(row.persona_state).mood, 4);
     assert.equal(row.role, "z");
-    await flushChatData(7, env, { ...DEFAULT_CHAT_DATA(), _name: "new", personaState: { mood: 1 } }); // UPSERT, not a duplicate
+    await flushChatData(7, env, { ...DEFAULT_CHAT_DATA(), _name: "new", personaState: { mood: 1 } });
     assert.equal(JSON.parse((await dbChat(env, 7)).persona_state).mood, 1);
   });
 
@@ -211,14 +196,13 @@ describe("getChatData / flushChatData", () => {
     const env = makeEnv();
     await seedChat(env, 13, { history: [{ role: "user", content: "привет", meta: { message_id: 1, name: "Аня" } }] });
     const cd = await getChatData(13, env);
-    assert.equal(typeof cd.history[0].meta.ts, "number"); // time is present → formatWithMeta will show the date/time
+    assert.equal(typeof cd.history[0].meta.ts, "number");
   });
 
   test("a regular flush does not reset the boundaries (not in INSERT/SET — would have been 0)", async () => {
     const env = makeEnv();
     await flushChatData(7, env, { ...DEFAULT_CHAT_DATA(), _dailyUptoId: 99 });
-    // a subsequent update of unrelated state also carries the boundary (it lives in chatData) — we verify
-    // that the value survives the UPSERT rather than being silently zeroed out.
+
     const cd = await getChatData(7, env);
     await flushChatData(7, env, { ...cd, personaState: { mood: 5 } });
     assert.equal((await dbChat(env, 7)).daily_upto_id, 99);
@@ -230,7 +214,7 @@ describe("messagesSince (delta for the incremental summary)", () => {
     const env = makeEnv();
     await seedChat(env, 3, { history: [
       { role: "user", content: "m1" }, { role: "assistant", content: "m2" }, { role: "user", content: "m3" },
-    ] }); // id 1,2,3
+    ] });
     const all = await messagesSince(env, 3, 0);
     assert.equal(all.items.length, 3);
     assert.equal(all.maxId, 3);
@@ -243,7 +227,7 @@ describe("messagesSince (delta for the incremental summary)", () => {
 
   test("no new ones → empty slice, maxId 0", async () => {
     const env = makeEnv();
-    await seedChat(env, 3, { history: [{ role: "user", content: "m1" }] }); // id 1
+    await seedChat(env, 3, { history: [{ role: "user", content: "m1" }] });
     const r = await messagesSince(env, 3, 1);
     assert.equal(r.items.length, 0);
     assert.equal(r.maxId, 0);
@@ -252,11 +236,11 @@ describe("messagesSince (delta for the incremental summary)", () => {
   test("daily_summary on: un-summarized rows (id>daily_upto_id) are NOT trimmed by the char-budget", async () => {
     const env = makeEnv();
     const cd = { ...DEFAULT_CHAT_DATA(), config: { daily_summary: true, history_chars: 500 } };
-    const ctx = makeCtxFor(makeMsg({ chatId: 700 }), env, cd); // _dailyUptoId=0 → all are protected
+    const ctx = makeCtxFor(makeMsg({ chatId: 700 }), env, cd);
     for (let i = 1; i <= 10; i++) {
       await appendHistory(ctx, [{ role: "user", content: `msg${i} ` + "x".repeat(200), meta: { message_id: i } }]);
     }
-    assert.equal((await dbHistory(env, 700)).length, 10); // kept for the future digest
+    assert.equal((await dbHistory(env, 700)).length, 10);
   });
 
   test("without daily_summary: history is trimmed by char-budget as before", async () => {
@@ -266,10 +250,9 @@ describe("messagesSince (delta for the incremental summary)", () => {
     for (let i = 1; i <= 10; i++) {
       await appendHistory(ctx, [{ role: "user", content: `msg${i} ` + "x".repeat(200), meta: { message_id: i } }]);
     }
-    assert.ok((await dbHistory(env, 701)).length < 10); // trimmed down to ~the budget
+    assert.ok((await dbHistory(env, 701)).length < 10);
   });
 });
-
 
 describe("chatData mutators", () => {
   test("updatePersonaState/setRole/setPaused/saveChatConfig mark _dirty", () => {
@@ -305,23 +288,19 @@ describe("chatData mutators", () => {
     assert.equal(reloaded.spendCount, 2);
   });
 
-  // The cross-isolate spend race (two overlapping webhooks for the same chat) is a KNOWN, ACCEPTED
-  // cosmetic gap: the chats-row flush is last-write-wins, so a concurrent increment can be lost. Real
-  // billing is OpenRouter /credits, not this counter — so the cheap atomic-delta fix is deferred (see the
-  // durable-objects-rejected decision). This test PINS that accepted behavior so it isn't "fixed" by accident.
   test("overlapping flushes are last-write-wins (documents the accepted cosmetic spend race)", async () => {
     const env = makeEnv();
     await seedChat(env, 701, { spend: 0 });
-    const a = await getChatData(701, env); // isolate A reads spend=0
-    const b = await getChatData(701, env); // isolate B reads spend=0 (overlapping)
+    const a = await getChatData(701, env);
+    const b = await getChatData(701, env);
     const ctxA = makeCtxFor(makeMsg({ chatId: 701 }), env, a);
     const ctxB = makeCtxFor(makeMsg({ chatId: 701 }), env, b);
     addSpend(ctxA, 0.01);
     addSpend(ctxB, 0.02);
     await flushChatData(701, env, ctxA.chatData);
-    await flushChatData(701, env, ctxB.chatData); // B flushes after A → overwrites
+    await flushChatData(701, env, ctxB.chatData);
     const reloaded = await getChatData(701, env);
-    assert.ok(Math.abs(reloaded.spend - 0.02) < 1e-9); // A's 0.01 is lost — accepted (cosmetic)
+    assert.ok(Math.abs(reloaded.spend - 0.02) < 1e-9);
   });
 
   test("cachePhotoDesc: LRU cache with a PHOTO_CACHE_CAP ceiling", () => {
@@ -329,7 +308,7 @@ describe("chatData mutators", () => {
     for (let i = 0; i < PHOTO_CACHE_CAP + 5; i++) cachePhotoDesc(ctx, "k" + i, "d" + i);
     const keys = Object.keys(ctx.chatData.photoCache);
     assert.equal(keys.length, PHOTO_CACHE_CAP);
-    assert.ok(!keys.includes("k0")); // the oldest ones are evicted
+    assert.ok(!keys.includes("k0"));
     assert.ok(keys.includes("k" + (PHOTO_CACHE_CAP + 4)));
   });
 
@@ -346,7 +325,7 @@ describe("chatData mutators", () => {
   test("appendHistory deduplicates, collapses, marks _dirty", () => {
     const ctx = makeCtxFor(makeMsg(), makeEnv());
     appendHistory(ctx, [{ role: "user", content: "раз", meta: { message_id: 1 } }]);
-    appendHistory(ctx, [{ role: "user", content: "раз", meta: { message_id: 1 } }]); // duplicate by id
+    appendHistory(ctx, [{ role: "user", content: "раз", meta: { message_id: 1 } }]);
     assert.equal(ctx.chatData.history.length, 1);
     assert.equal(ctx.chatData._dirty, true);
   });
@@ -356,23 +335,21 @@ describe("chatData mutators", () => {
     ctx.chatData.history = [{ role: "user", content: "старое", meta: { message_id: 5 } }];
     updateHistoryMessage(ctx, makeMsg({ message_id: 5, text: "новое" }));
     assert.equal(ctx.chatData.history[0].content, "новое");
-    // a nonexistent id — changes nothing
+
     const before = JSON.stringify(ctx.chatData.history);
     updateHistoryMessage(ctx, makeMsg({ message_id: 999, text: "x" }));
     assert.equal(JSON.stringify(ctx.chatData.history), before);
   });
 });
 
-
 describe("audit: prompts — empty lines and fallbacks", () => {
   test("assemblePrompt: empty instructions / empty lines are filtered out", () => {
     const ctx = makeCtxFor(makeMsg(), makeEnv());
     const p = assemblePrompt(["", "ВАЖНО", ""], ctx);
     assert.ok(p.includes("ВАЖНО"));
-    assert.ok(!p.includes("\n\n")); // empty lines are filtered out — no double line breaks
+    assert.ok(!p.includes("\n\n"));
   });
 });
-
 
 describe("audit: storage coercions and edge cases", () => {
   test("getChatData: parses photo_cache JSON and numeric columns; no row → default", async () => {
@@ -381,7 +358,7 @@ describe("audit: storage coercions and edge cases", () => {
     const cd = await getChatData(1, env);
     assert.deepEqual(cd.photoCache, { K: "кот" });
     assert.equal(cd.personaState.mood, 3);
-    const def = await getChatData(404, env); // no row → default
+    const def = await getChatData(404, env);
     assert.equal(def._name, "");
     assert.deepEqual(def.photoCache, {});
   });
@@ -410,7 +387,7 @@ describe("audit: storage coercions and edge cases", () => {
   test("updateHistoryMessage: no row in D1 → no-op (does not crash)", async () => {
     const env = makeEnv();
     const ctx = makeCtxFor(makeMsg({ message_id: 77 }), env);
-    await updateHistoryMessage(ctx, makeMsg({ message_id: 77, text: "ред" })); // no history → exits quietly
+    await updateHistoryMessage(ctx, makeMsg({ message_id: 77, text: "ред" }));
     assert.ok(true);
   });
 });

@@ -1,7 +1,7 @@
 import * as H from "./harness.mjs";
 const {
   test, describe, assert, WORKER,
-  // worker.js — functions and constants
+
   toMarkdownV2, sendTelegramMessage, sendAndStore, isFallbackMessage,
   dedupeHistory, collapseConsecutiveDuplicates, trimHistoryByChars, historyChars,
   appendHistory, updateHistoryMessage,
@@ -25,7 +25,7 @@ const {
   handleTelegramMessage, COMMANDS, LLM_COMMANDS, TECH_COMMANDS,
   RANDOM_HANDLERS,
   TELEGRAM_MSG_LIMIT, HISTORY_HARD_CAP_ITEMS, FALLBACK_LLM_ERROR, FALLBACK_NO_CREDITS,
-  // harness
+
   makeEnv, makeMsg, makeKV, makeCtxFor, photoSizes, sse, jsonResp, streamResp,
   stubRandom, restoreRandom, CONSOLE, clearConsole, FETCH, newFetch,
 } = H;
@@ -51,9 +51,9 @@ describe("utilities", () => {
     ];
     const out = linkifySummaryTimes("обсуждали 10:25–10:40, а 09:00 — нет", items, -1001234567890, "UTC");
     assert.match(out, /\[10:25\]\(https:\/\/t\.me\/c\/1234567890\/11\)/);
-    assert.match(out, /\[10:40\]\(https:\/\/t\.me\/c\/1234567890\/12\)/); // interval — both ends linked
-    assert.ok(!/\[09:00\]\(/.test(out)); // not in the summarized window → left plain
-    // non-supergroup (private id / basic group -id without -100) → no per-message links → unchanged
+    assert.match(out, /\[10:40\]\(https:\/\/t\.me\/c\/1234567890\/12\)/);
+    assert.ok(!/\[09:00\]\(/.test(out));
+
     assert.equal(linkifySummaryTimes("в 10:25 что-то", items, 555, "UTC"), "в 10:25 что-то");
     assert.equal(linkifySummaryTimes("в 10:25 что-то", items, -123456, "UTC"), "в 10:25 что-то");
   });
@@ -61,9 +61,9 @@ describe("utilities", () => {
   test("sortSummaryTopics: topics reordered by their first message (midnight-safe); untouched when a time is missing", () => {
     const base = Date.UTC(2026, 9, 27, 23, 50);
     const items = [
-      { role: "user", content: "a", meta: { message_id: 1, ts: base } },                  // 23:50
-      { role: "user", content: "b", meta: { message_id: 2, ts: base + 20 * 60_000 } },    // 00:10 (next day)
-      { role: "user", content: "c", meta: { message_id: 3, ts: base + 40 * 60_000 } },    // 00:30
+      { role: "user", content: "a", meta: { message_id: 1, ts: base } },
+      { role: "user", content: "b", meta: { message_id: 2, ts: base + 20 * 60_000 } },
+      { role: "user", content: "c", meta: { message_id: 3, ts: base + 40 * 60_000 } },
     ];
     const digest = "*Офис* (00:30)\n— c\n\n*Зуб* (23:50)\n— a\n\n*Собес* (00:10)\n— b";
     assert.equal(sortSummaryTopics(digest, items, "UTC"), "*Зуб* (23:50)\n— a\n\n*Собес* (00:10)\n— b\n\n*Офис* (00:30)\n— c");
@@ -83,7 +83,7 @@ describe("utilities", () => {
     const out = linkifySummaryTimes("— Ana-Maria (12:05) против. Глеб (12:05) не согласен.\n*Тема* (12:05)", items, -1001234567890, "UTC");
     assert.match(out, /Ana-Maria \(\[12:05\]\(https:\/\/t\.me\/c\/1234567890\/433\)\)/);
     assert.match(out, /Глеб \(\[12:05\]\(https:\/\/t\.me\/c\/1234567890\/434\)\)/);
-    assert.match(out, /\*Тема\* \(\[12:05\]\(https:\/\/t\.me\/c\/1234567890\/432\)\)/); // no name on its line → the minute's first message
+    assert.match(out, /\*Тема\* \(\[12:05\]\(https:\/\/t\.me\/c\/1234567890\/432\)\)/);
   });
 
   test("pickOne returns an array element (deterministically via random)", () => {
@@ -91,7 +91,7 @@ describe("utilities", () => {
     assert.equal(pickOne(["a", "b", "c"]), "a");
     stubRandom(0.99);
     assert.equal(pickOne(["a", "b", "c"]), "c");
-    assert.equal(pickOne("scalar"), "scalar"); // not an array — returns as is
+    assert.equal(pickOne("scalar"), "scalar");
   });
 
   test("newReqId has length REQ_ID_LEN (8)", () => {
@@ -130,22 +130,17 @@ describe("utilities", () => {
   test("isFallbackMessage catches fallbacks and ignores ordinary text", () => {
     assert.equal(isFallbackMessage(FALLBACK_LLM_ERROR), true);
     assert.equal(isFallbackMessage(FALLBACK_NO_CREDITS), true);
-    assert.equal(isFallbackMessage("  " + FALLBACK_LLM_ERROR + "  "), true); // trim
+    assert.equal(isFallbackMessage("  " + FALLBACK_LLM_ERROR + "  "), true);
     assert.equal(isFallbackMessage("обычный ответ"), false);
   });
 });
-
-
-/* ====================================================================== */
-/* =====================  NAMES / META  ================================= */
-/* ====================================================================== */
 
 describe("names and metadata", () => {
   test("pickTargetName: reply author → author → fallback", () => {
     const m = makeMsg({ from: { first_name: "Аня" }, reply_to_message: { from: { first_name: "Боря" } } });
     assert.equal(pickTargetName(m), "Боря");
     assert.equal(pickTargetName(makeMsg({ from: { first_name: "Аня" } })), "Аня");
-    assert.ok(pickTargetName(makeMsg({ from: {} }))); // no name → persona targetNameFallback (locale-dependent)
+    assert.ok(pickTargetName(makeMsg({ from: {} })));
   });
 
   test("getUserName: author name or 'User'", () => {
@@ -184,7 +179,7 @@ describe("names and metadata", () => {
     assert.equal(meta.username, "anya");
     assert.equal(meta.reply_message_id, 11);
     assert.equal(meta.media_group_id, "999");
-    assert.equal(meta.photo_key, "PK"); // file_unique_id of the largest size
+    assert.equal(meta.photo_key, "PK");
   });
 
   test("buildUserItem / buildAssistantItem form correct history items", () => {
@@ -203,21 +198,16 @@ describe("names and metadata", () => {
   });
 
   test("formatWithMeta: [from:Name] + timestamp (ts) in the given TZ, without msg:N", () => {
-    // without ts — name only (no internal ids)
+
     assert.equal(formatWithMeta({ role: "user", content: "текст", meta: { name: "Аня", message_id: 9 } }), "[from:Аня]\nтекст");
     assert.equal(formatWithMeta({ content: "x" }), "[from:user]\nx");
     const ts = Date.UTC(2026, 4, 31, 17, 48, 1);
-    // default TZ — UTC (2026-05-31 17:48 UTC)
+
     assert.equal(formatWithMeta({ role: "user", content: "т", meta: { name: "Сергей", ts } }), "[from:Сергей; 2026-05-31 17:48]\nт");
-    // explicit TZ parameter (Europe/Chisinau): 17:48 UTC = 20:48 EEST
+
     assert.equal(formatWithMeta({ role: "user", content: "т", meta: { name: "Сергей", ts } }, "Europe/Chisinau"), "[from:Сергей; 2026-05-31 20:48]\nт");
   });
 });
-
-
-/* ====================================================================== */
-/* =====================  MARKDOWN V2  ================================== */
-/* ====================================================================== */
 
 describe("toMarkdownV2", () => {
   test("escapes special characters in ordinary text", () => {
@@ -229,14 +219,14 @@ describe("toMarkdownV2", () => {
     assert.equal(toMarkdownV2("*bold*"), "*bold*");
     assert.equal(toMarkdownV2("_it_"), "_it_");
     assert.equal(toMarkdownV2("~s~"), "~s~");
-    // a special character inside bold is escaped
+
     assert.equal(toMarkdownV2("*a.b*"), "*a\\.b*");
   });
 
   test("spoiler ||...|| and inline code `...`", () => {
     assert.equal(toMarkdownV2("||секрет!||"), "||секрет\\!||");
-    assert.equal(toMarkdownV2("`code.x`"), "`code.x`"); // inside code the dot is NOT escaped
-    assert.equal(toMarkdownV2("`a\\b`"), "`a\\\\b`");   // a backslash inside code is doubled
+    assert.equal(toMarkdownV2("`code.x`"), "`code.x`");
+    assert.equal(toMarkdownV2("`a\\b`"), "`a\\\\b`");
   });
 
   test("code block ```...``` escapes only ` and \\", () => {
@@ -248,27 +238,25 @@ describe("toMarkdownV2", () => {
   });
 
   test("a nested link inside a styled span is PRESERVED (not rendered raw)", () => {
-    // The /summary header is bold and linkifySummaryTimes injects time deep-links INTO it; the link must
-    // survive (Telegram allows a text_link inside bold). Regression: previously the brackets got escaped
-    // and Telegram showed a literal `[17:04](url)`.
+
     assert.equal(
       toMarkdownV2("*[17:04](https://t.me/c/1/2)*"),
       "*[17:04](https://t.me/c/1/2)*"
     );
-    // surrounding plain text inside the bold is still escaped; the link stays intact
+
     assert.equal(
       toMarkdownV2("*Новое (a.b [10:25](http://x/y) c)*"),
       "*Новое \\(a\\.b [10:25](http://x/y) c\\)*"
     );
-    // same for a spoiler span
+
     assert.equal(toMarkdownV2("||[t](http://x/y)||"), "||[t](http://x/y)||");
-    // a stray marker / backtick inside the span keeps escaping as before (code may not nest in bold)
+
     assert.equal(toMarkdownV2("*a`b*"), "*a\\`b*");
   });
 
   test("unclosed markers are treated as ordinary text (escaped)", () => {
     assert.equal(toMarkdownV2("*непарный"), "\\*непарный");
-    // a line break inside an inline marker → not markup
+
     assert.equal(toMarkdownV2("*a\nb*"), "\\*a\nb\\*");
   });
 
@@ -279,17 +267,12 @@ describe("toMarkdownV2", () => {
   });
 });
 
-
-/* ====================================================================== */
-/* =====================  HISTORY  ====================================== */
-/* ====================================================================== */
-
 describe("history — maintenance", () => {
   test("dedupeHistory removes duplicates by role:message_id, keeps all without id", () => {
     const h = [
       { role: "user", content: "a", meta: { message_id: 1 } },
-      { role: "user", content: "a2", meta: { message_id: 1 } }, // duplicate
-      { role: "assistant", content: "b", meta: { message_id: 1 } }, // different role — not a duplicate
+      { role: "user", content: "a2", meta: { message_id: 1 } },
+      { role: "assistant", content: "b", meta: { message_id: 1 } },
       { role: "user", content: "noid" },
       { role: "user", content: "noid2" },
     ];
@@ -302,7 +285,7 @@ describe("history — maintenance", () => {
   test("collapseConsecutiveDuplicates collapses consecutive identical items", () => {
     const h = [
       { role: "user", content: "Привет" },
-      { role: "assistant", content: " привет " }, // same text (normalized) — collapsed
+      { role: "assistant", content: " привет " },
       { role: "user", content: "пока" },
       { role: "user", content: "пока" },
       { role: "user", content: "пока?" },
@@ -323,22 +306,21 @@ describe("history — maintenance", () => {
       { content: "c".repeat(100) },
     ];
     const out = trimHistoryByChars(h, 150);
-    // go from the end: c(100) → total 100 < 150; b(100) → total 200 >= 150, include and stop
+
     assert.deepEqual(out.map(x => x.content[0]), ["b", "c"]);
   });
 
   test("trimHistoryByChars: invalid limit → default 8000; hard item-count cap", () => {
     const many = Array.from({ length: HISTORY_HARD_CAP_ITEMS + 50 }, (_, i) => ({ content: "x" }));
-    const out = trimHistoryByChars(many, 0); // 0 → default 8000, but the item-count cap kicks in
+    const out = trimHistoryByChars(many, 0);
     assert.ok(out.length <= HISTORY_HARD_CAP_ITEMS);
   });
 });
 
-
 describe("audit: telegram/markdown/utils", () => {
   test("toMarkdownV2: spoiler with a line break → text; unclosed ``` → greedy inline code", () => {
     assert.equal(toMarkdownV2("||a\nb||"), "\\|\\|a\nb\\|\\|");
-    // unclosed block: the first two ` collapse into empty inline code ``, the third ` is escaped
+
     assert.equal(toMarkdownV2("```abc"), "``\\`abc");
   });
   test("sendTelegramMessage: both attempts failed → null", async () => {
@@ -361,4 +343,3 @@ describe("audit: telegram/markdown/utils", () => {
     assert.equal(lastToken("привет мир🎉"), "мир");
   });
 });
-

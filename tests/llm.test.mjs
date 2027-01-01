@@ -2,7 +2,7 @@ import { vi } from "vitest";
 import * as H from "./harness.mjs";
 const {
   test, describe, assert, WORKER,
-  // worker.js — functions and constants
+
   toMarkdownV2, sendTelegramMessage, sendAndStore, isFallbackMessage,
   dedupeHistory, collapseConsecutiveDuplicates, trimHistoryByChars, historyChars,
   appendHistory, updateHistoryMessage,
@@ -26,15 +26,10 @@ const {
   RANDOM_HANDLERS,
   TELEGRAM_MSG_LIMIT, HISTORY_HARD_CAP_ITEMS, FALLBACK_LLM_ERROR, FALLBACK_NO_CREDITS, LLM_REASONING_RETRY_MIN_TOKENS,
   LLM_IDLE_TIMEOUT_MS, LLM_REASONING_TOKEN_RESERVE,
-  // harness
+
   makeEnv, makeMsg, makeKV, makeCtxFor, photoSizes, sse, jsonResp, streamResp,
   stubRandom, restoreRandom, CONSOLE, clearConsole, FETCH, newFetch,
 } = H;
-
-
-/* ====================================================================== */
-/* =====================  LLM (OpenRouter)  ============================ */
-/* ====================================================================== */
 
 describe("callOpenRouter", () => {
   const msgs = () => [{ role: "system", content: "s" }, { role: "user", content: "u" }];
@@ -65,7 +60,7 @@ describe("callOpenRouter", () => {
   });
 
   test("HTTP 400 'reasoning is mandatory' on enabled:false → ONE retry with exclude:true → ok", async () => {
-    // z-ai/glm-* and similar refuse enabled:false; the aux callers (summary/curation) only pass it for speed.
+
     let n = 0;
     FETCH.set("chat", () => (++n === 1
       ? jsonResp({ error: { message: "Reasoning is mandatory for this endpoint and cannot be disabled.", code: 400 } }, { ok: false, status: 400 })
@@ -74,8 +69,8 @@ describe("callOpenRouter", () => {
     assert.equal(out, "ok after retry");
     const bodies = FETCH.of("/chat/completions").map(c => c.body);
     assert.equal(bodies.length, 2);
-    assert.deepEqual(bodies[0].reasoning, { enabled: false }); // the fast path first…
-    assert.deepEqual(bodies[1].reasoning, { effort: "low", exclude: true }); // …then reasoning kept, minimal and hidden
+    assert.deepEqual(bodies[0].reasoning, { enabled: false });
+    assert.deepEqual(bodies[1].reasoning, { effort: "low", exclude: true });
   });
 
   test("the mandatory-reasoning retry lifts a tight max_tokens (hidden reasoning counts against it)", async () => {
@@ -118,7 +113,7 @@ describe("callOpenRouter", () => {
 
   test("'reasoning is mandatory' while reasoning is already ON → no retry loop, fallback", async () => {
     FETCH.set("chat", () => jsonResp({ error: { message: "Reasoning is mandatory for this endpoint and cannot be disabled." } }, { ok: false, status: 400 }));
-    assert.equal(await callOpenRouter(getGlobalConfig(makeEnv()), msgs()), FALLBACK_LLM_ERROR); // reasoning on by default
+    assert.equal(await callOpenRouter(getGlobalConfig(makeEnv()), msgs()), FALLBACK_LLM_ERROR);
     assert.equal(FETCH.of("/chat/completions").length, 1);
   });
 
@@ -136,7 +131,7 @@ describe("callOpenRouter", () => {
 
   test("empty stream → FALLBACK_LLM_ERROR", async () => {
     const cfg = getGlobalConfig(makeEnv());
-    FETCH.set("chat", () => sse([])); // only [DONE]
+    FETCH.set("chat", () => sse([]));
     assert.equal(await callOpenRouter(cfg, msgs()), FALLBACK_LLM_ERROR);
   });
 
@@ -148,7 +143,7 @@ describe("callOpenRouter", () => {
   });
 
   test("reasoning on → {exclude:true}, off → {enabled:false}", async () => {
-    let cfg = getGlobalConfig(makeEnv()); // reasoning on by default
+    let cfg = getGlobalConfig(makeEnv());
     await callOpenRouter(cfg, msgs());
     assert.deepEqual(FETCH.chatBody().reasoning, { exclude: true });
 
@@ -196,7 +191,6 @@ describe("callOpenRouter", () => {
   });
 });
 
-
 describe("runLLMWithHistory / toLLMMessages", () => {
   test("runLLMWithHistory: modelOverride is passed through to the request", async () => {
     FETCH.set("chat", () => sse(["ок"]));
@@ -216,7 +210,7 @@ describe("runLLMWithHistory / toLLMMessages", () => {
     const m = makeMsg({ message_id: 7 });
     const hist = [{ role: "user", content: "вопрос", meta: { message_id: 7 } }];
     const out = toLLMMessages("СИС", hist, "вопрос", m, { forceAppendUser: false });
-    assert.equal(out.length, 2); // system + history, without a repeated user
+    assert.equal(out.length, 2);
   });
 
   test("toLLMMessages: forceAppendUser always adds the user", () => {
@@ -237,7 +231,6 @@ describe("runLLMWithHistory / toLLMMessages", () => {
     assert.ok(body.messages.length >= 2);
   });
 });
-
 
 describe("fetchModelPrice / fetchOpenRouterUsage", () => {
   test("model price and vision", async () => {
@@ -324,7 +317,6 @@ describe("fetchModelPrice / fetchOpenRouterUsage", () => {
   });
 });
 
-
 describe("audit: LLM edge cases", () => {
   const msgs = () => [{ role: "system", content: "s" }, { role: "user", content: "u" }];
 
@@ -338,13 +330,12 @@ describe("audit: LLM edge cases", () => {
   });
 
   test("idle timeout: ac.abort(reason) → FALLBACK + log 'LLM timeout', NOT 'LLM fetch error'", async () => {
-    // Real scenario from production: abort(reason) rejects fetch with the reason string (no e.name).
-    // Previously this went to console.error('LLM fetch error', {msg:'hard'}) — now warn('LLM timeout').
+
     vi.useFakeTimers();
     try {
-      FETCH.set("chat", () => new Promise(() => {})); // the response never arrives
+      FETCH.set("chat", () => new Promise(() => {}));
       const p = callOpenRouter(getGlobalConfig(makeEnv({ ENABLE_REASONING: "false", OPENROUTER_FALLBACK_MODEL: "test/model" })), msgs());
-      await vi.advanceTimersByTimeAsync(LLM_IDLE_TIMEOUT_MS); // the idle timer fires → ac.abort("idle")
+      await vi.advanceTimersByTimeAsync(LLM_IDLE_TIMEOUT_MS);
       assert.equal(await p, FALLBACK_LLM_ERROR);
     } finally {
       vi.useRealTimers();
@@ -378,8 +369,8 @@ describe("audit: LLM edge cases", () => {
     FETCH.set("model", () => jsonResp({ data: { pricing: { image: "0.002" }, architecture: { input_modalities: ["image"] } } }));
     const a = await fetchModelPrice(cfg, "x/y");
     assert.ok(a.includes("Видит фото: да"));
-    assert.ok(a.includes("картинка $0.0020"));     // the image price is shown
-    assert.ok(a.includes("вход нет данных"));        // no text price → «no data», not «free»
+    assert.ok(a.includes("картинка $0.0020"));
+    assert.ok(a.includes("вход нет данных"));
     newFetch();
     FETCH.set("model", () => jsonResp({ data: { pricing: { prompt: "0.000001", completion: "0.000002" }, architecture: { input_modalities: null } } }));
     const b = await fetchModelPrice(cfg, "x/y");
@@ -390,7 +381,7 @@ describe("audit: LLM edge cases", () => {
     const cfg = getGlobalConfig(makeEnv({ OPENROUTER_PROVISIONING_KEY: "prov" }));
     FETCH.set("credits", () => jsonResp({ error: "no" }, { ok: false, status: 401 }));
     const out = await fetchOpenRouterUsage(cfg);
-    assert.ok(out.includes("$1.50 из $10.00")); // data from /key
+    assert.ok(out.includes("$1.50 из $10.00"));
   });
 
   test("empty / timeout → retry on the fallback model with reasoning off, user gets a real answer", async () => {

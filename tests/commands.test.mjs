@@ -1,7 +1,7 @@
 import * as H from "./harness.mjs";
 const {
   test, describe, assert, WORKER,
-  // worker.js — functions and constants
+
   toMarkdownV2, sendTelegramMessage, sendAndStore, isFallbackMessage,
   dedupeHistory, collapseConsecutiveDuplicates, trimHistoryByChars, historyChars,
   appendHistory, updateHistoryMessage,
@@ -25,16 +25,11 @@ const {
   handleTelegramMessage, COMMANDS, LLM_COMMANDS, TECH_COMMANDS,
   RANDOM_HANDLERS,
   TELEGRAM_MSG_LIMIT, HISTORY_HARD_CAP_ITEMS, FALLBACK_LLM_ERROR, FALLBACK_NO_CREDITS,
-  // harness
+
   makeEnv, makeMsg, makeKV, makeCtxFor, photoSizes, sse, jsonResp, streamResp,
   stubRandom, restoreRandom, CONSOLE, clearConsole, FETCH, newFetch,
   seedChat, dbChat, dbHistory, dbMemories,
 } = H;
-
-
-/* ====================================================================== */
-/* =====================  INDIVIDUAL COMMANDS  ========================== */
-/* ====================================================================== */
 
 describe("COMMANDS.rp / stop / resume / info", () => {
   test("rp sets/resets/shows the role", async () => {
@@ -54,18 +49,17 @@ describe("COMMANDS.rp / stop / resume / info", () => {
   });
   test("info → status", async () => {
     const ctx = makeCtxFor(makeMsg(), makeEnv());
-    assert.match(await COMMANDS.info(ctx, { argText: "" }), /🎭/); // info panel role line — locale-neutral marker
+    assert.match(await COMMANDS.info(ctx, { argText: "" }), /🎭/);
   });
   test("lang shows + switches the UI language; rejects an unknown one", async () => {
     const ctx = makeCtxFor(makeMsg(), makeEnv());
     const status = await COMMANDS.lang(ctx, { argText: "" });
-    assert.match(status, /en/); assert.match(status, /ru/);     // available locales, discovered from the folder
+    assert.match(status, /en/); assert.match(status, /ru/);
     await COMMANDS.lang(ctx, { argText: "en" });
-    assert.equal(ctx.chatData.config.lang, "en");               // switched
-    assert.match(await COMMANDS.lang(ctx, { argText: "zz" }), /Неизвестн|Unknown/); // not a discovered locale
+    assert.equal(ctx.chatData.config.lang, "en");
+    assert.match(await COMMANDS.lang(ctx, { argText: "zz" }), /Неизвестн|Unknown/);
   });
 });
-
 
 describe("COMMANDS.memory", () => {
   test("default status", async () => {
@@ -82,20 +76,20 @@ describe("COMMANDS.memory", () => {
     assert.equal(ctx.chatData.role, null);
     assert.deepEqual(ctx.chatData.personaState, getPersonaStateDefaults());
     assert.equal(ctx.chatData.spend, 0);
-    assert.equal(ctx.chatData.config.random, false); // settings intact
-    assert.match(ctx.chatData.config.last_change.what, /забыто: ⚠️ Всё/); // and the card says who did it
+    assert.equal(ctx.chatData.config.random, false);
+    assert.match(ctx.chatData.config.last_change.what, /забыто: ⚠️ Всё/);
   });
   test("forget targets: bare → usage (no wipe); per-target wipes only its slice", async () => {
     const cd = { ...DEFAULT_CHAT_DATA(), history: [{ content: "x" }], role: "зек" };
     const ctx = makeCtxFor(makeMsg(), makeEnv(), cd);
-    const help = await COMMANDS.memory(ctx, { argText: "forget" });   // bare → usage, nothing wiped
+    const help = await COMMANDS.memory(ctx, { argText: "forget" });
     assert.match(help, /forget all/);
     assert.equal(ctx.chatData.history.length, 1);
     assert.equal(ctx.chatData.role, "зек");
-    await COMMANDS.memory(ctx, { argText: "forget history" });        // history only
+    await COMMANDS.memory(ctx, { argText: "forget history" });
     assert.deepEqual(ctx.chatData.history, []);
-    assert.equal(ctx.chatData.role, "зек");                           // role kept
-    await COMMANDS.memory(ctx, { argText: "forget role" });           // role only
+    assert.equal(ctx.chatData.role, "зек");
+    await COMMANDS.memory(ctx, { argText: "forget role" });
     assert.equal(ctx.chatData.role, null);
   });
   test("dedupe removes consecutive duplicates", async () => {
@@ -105,7 +99,7 @@ describe("COMMANDS.memory", () => {
       { role: "user", content: "a", meta: { message_id: 2 } },
       { role: "user", content: "b", meta: { message_id: 3 } },
     ] };
-    await seedChat(env, 555, cd); // default chatId from makeMsg
+    await seedChat(env, 555, cd);
     const ctx = makeCtxFor(makeMsg(), env, cd);
     const out = await COMMANDS.memory(ctx, { argText: "dedupe" });
     assert.match(out, /Убрано повторов: 1/);
@@ -118,7 +112,6 @@ describe("COMMANDS.memory", () => {
   });
 });
 
-
 describe("COMMANDS.config", () => {
   test("no argument → help", async () => {
     const ctx = makeCtxFor(makeMsg(), makeEnv());
@@ -130,14 +123,13 @@ describe("COMMANDS.config", () => {
     const ctx = makeCtxFor(makeMsg(), makeEnv(), cd);
     await COMMANDS.config(ctx, { argText: "reset" });
     assert.equal(ctx.chatData.config.random, undefined);
-    assert.deepEqual(Object.keys(ctx.chatData.config), ["last_change"]); // only "who reset it" remains
+    assert.deepEqual(Object.keys(ctx.chatData.config), ["last_change"]);
   });
   test("unknown key → error", async () => {
     const ctx = makeCtxFor(makeMsg(), makeEnv());
     assert.match(await COMMANDS.config(ctx, { argText: "nope 1" }), /не найден/i);
   });
 });
-
 
 describe("COMMANDS.model", () => {
   test("no argument → shows model, price, balance", async () => {
@@ -171,7 +163,7 @@ describe("COMMANDS.model", () => {
     assert.equal(ctx.chatData.config.model, undefined);
     assert.equal(ctx.chatData.config.vision_model, undefined);
     assert.equal(ctx.chatData.config.summary_model, undefined);
-    assert.equal(ctx.chatData.config.random, false); // other settings kept
+    assert.equal(ctx.chatData.config.random, false);
   });
   test("/model reasoning <level|on|off|auto>: chat reasoning switch + effort, sent in the request", async () => {
     const ctx = makeCtxFor(makeMsg(), makeEnv());
@@ -193,7 +185,7 @@ describe("COMMANDS.model", () => {
     const env = makeEnv();
     const ctx = makeCtxFor(makeMsg(), env);
     await COMMANDS.model(ctx, { argText: "summary reasoning medium" });
-    assert.equal(ctx.chatData.config.summary_model, undefined); // not a model named "reasoning"
+    assert.equal(ctx.chatData.config.summary_model, undefined);
     assert.equal(ctx.chatData.config.summary_reasoning, true);
     assert.equal(ctx.chatData.config.summary_reasoning_effort, "medium");
     const cfg = mergeConfig(getGlobalConfig(env), ctx.chatData.config);
@@ -217,13 +209,12 @@ describe("COMMANDS.model", () => {
     const ctx = makeCtxFor(makeMsg(), makeEnv());
     const set = await COMMANDS.alias(ctx, { argText: "@DesignMain Глеб" });
     assert.match(set, /Глеб/);
-    assert.equal(ctx.chatData.config.aliases.designmain, "Глеб"); // username lowercased, @ stripped
-    assert.match(await COMMANDS.alias(ctx, { argText: "" }), /@designmain/); // list
+    assert.equal(ctx.chatData.config.aliases.designmain, "Глеб");
+    assert.match(await COMMANDS.alias(ctx, { argText: "" }), /@designmain/);
     await COMMANDS.alias(ctx, { argText: "del @DesignMain" });
-    assert.equal(ctx.chatData.config.aliases.designmain, undefined); // removed
+    assert.equal(ctx.chatData.config.aliases.designmain, undefined);
   });
 });
-
 
 describe("COMMANDS.summary", () => {
   const hist3 = () => [
@@ -232,8 +223,6 @@ describe("COMMANDS.summary", () => {
     { role: "user", content: "и собак" },
   ];
 
-  // The summary now reads NEW messages from D1 (messagesSince past the boundary) rather than from the in-memory window,
-  // so we seed the chat into D1 (seedChat → messages rows with id 1..N).
   test("fewer than 3 messages (first summary) → refusal, no LLM", async () => {
     const env = makeEnv();
     await seedChat(env, 555, { history: [{ role: "user", content: "привет" }, { role: "assistant", content: "ну" }] });
@@ -244,19 +233,19 @@ describe("COMMANDS.summary", () => {
 
   test("summary generation → _summary written, _cmdUptoId boundary moved to max id", async () => {
     const env = makeEnv();
-    await seedChat(env, 555, { history: hist3() }); // rows with id 1,2,3
+    await seedChat(env, 555, { history: hist3() });
     const ctx = makeCtxFor(makeMsg({ chatId: 555, text: "/summary" }), env, { ...DEFAULT_CHAT_DATA() });
     FETCH.set("chat", () => sse(["сводка чата"]));
     assert.equal(await COMMANDS.summary(ctx, { argText: "" }), "сводка чата");
     assert.equal(ctx.chatData._summary, "сводка чата");
     assert.equal(ctx.chatData._cmdUptoId, 3);
     assert.ok(ctx.chatData._dirty);
-    assert.match(FETCH.chatBody().messages[0].content, /сводк/i); // system prompt about the summary
+    assert.match(FETCH.chatBody().messages[0].content, /сводк/i);
   });
 
   test("nothing new since the last boundary → return cache without LLM (hard boundary = daily)", async () => {
     const env = makeEnv();
-    await seedChat(env, 555, { history: hist3() }); // id 1..3
+    await seedChat(env, 555, { history: hist3() });
     const cd = { ...DEFAULT_CHAT_DATA(), _summary: "старая сводка", _dailyUptoId: 3 };
     const ctx = makeCtxFor(makeMsg({ chatId: 555, text: "/summary" }), env, cd);
     assert.equal(await COMMANDS.summary(ctx, { argText: "" }), "старая сводка");
@@ -265,16 +254,16 @@ describe("COMMANDS.summary", () => {
 
   test("new messages after the boundary → LLM over the DELTA (old stays out)", async () => {
     const env = makeEnv();
-    await seedChat(env, 555, { history: [...hist3(), { role: "user", content: "НОВОЕ_СООБ" }] }); // id 1..4
-    const cd = { ...DEFAULT_CHAT_DATA(), _summary: "старая", _dailyUptoId: 3 }; // boundary at id 3
+    await seedChat(env, 555, { history: [...hist3(), { role: "user", content: "НОВОЕ_СООБ" }] });
+    const cd = { ...DEFAULT_CHAT_DATA(), _summary: "старая", _dailyUptoId: 3 };
     const ctx = makeCtxFor(makeMsg({ chatId: 555, text: "/summary" }), env, cd);
     FETCH.set("chat", () => sse(["новая сводка"]));
     assert.equal(await COMMANDS.summary(ctx, { argText: "" }), "новая сводка");
     assert.equal(FETCH.of("/chat/completions").length, 1);
     assert.equal(ctx.chatData._cmdUptoId, 4);
     const joined = FETCH.chatBody().messages.map(m => JSON.stringify(m.content)).join(" ");
-    assert.ok(joined.includes("НОВОЕ_СООБ"));       // the new slice (id>3) was sent
-    assert.ok(!joined.includes("обсуждаем котов"));  // the old part (id<=3) was NOT sent
+    assert.ok(joined.includes("НОВОЕ_СООБ"));
+    assert.ok(!joined.includes("обсуждаем котов"));
   });
 
   test("LLM fallback is not cached, the boundary does not move", async () => {
@@ -320,7 +309,7 @@ describe("COMMANDS.summary", () => {
       { role: "user", content: "я люблю сыр" },
     ] });
     const ctx = makeCtxFor(makeMsg({ chatId: 560, text: "/summary" }), env, { ...DEFAULT_CHAT_DATA() });
-    let n = 0; // 1st chat call — fact extraction (before the summary), 2nd — the summary itself
+    let n = 0;
     FETCH.set("chat", () => (++n === 1 ? sse(["Лиза любит сыр"]) : sse(["сводка"])));
     await COMMANDS.summary(ctx, { argText: "" });
     const rows = await dbMemories(env, 560);
@@ -329,30 +318,28 @@ describe("COMMANDS.summary", () => {
   });
 
   test("/summary without rag does NOT curate (one LLM call — summary only)", async () => {
-    const env = makeEnv(); // rag off
+    const env = makeEnv();
     await seedChat(env, 561, { history: hist3() });
     const ctx = makeCtxFor(makeMsg({ chatId: 561, text: "/summary" }), env, { ...DEFAULT_CHAT_DATA() });
     FETCH.set("chat", () => sse(["сводка"]));
     await COMMANDS.summary(ctx, { argText: "" });
     assert.equal((await dbMemories(env, 561)).length, 0);
-    assert.equal(FETCH.of("/chat/completions").length, 1); // summary only, no extraction
+    assert.equal(FETCH.of("/chat/completions").length, 1);
   });
 
   test("summary without summary_model → main model", async () => {
     const env = makeEnv();
     await seedChat(env, 555, { history: hist3() });
-    const ctx = makeCtxFor(makeMsg({ chatId: 555, text: "/summary" }), env, { ...DEFAULT_CHAT_DATA() }); // OPENROUTER_MODEL=test/model
+    const ctx = makeCtxFor(makeMsg({ chatId: 555, text: "/summary" }), env, { ...DEFAULT_CHAT_DATA() });
     FETCH.set("chat", () => sse(["сводка"]));
     await COMMANDS.summary(ctx, { argText: "" });
     assert.equal(FETCH.chatBody().model, "test/model");
   });
 
-  // Daily reset of the command boundary. "Today" (in the TZ from cfg.timezone, default UTC) is taken from msg.date:
-  // 2026-07-15 05:00 UTC → day "2026-07-15" (test env without BOT_TZ → UTC).
   const m5 = () => [
     { role: "user", content: "m1" }, { role: "assistant", content: "m2" }, { role: "user", content: "m3" },
     { role: "assistant", content: "m4" }, { role: "user", content: "m5" },
-  ]; // id 1..5
+  ];
   const DAY_SEC = Math.floor(Date.UTC(2026, 6, 15, 5, 0) / 1000);
 
   test("same date (bot TZ) → accumulate from the cmd boundary, no reset", async () => {
@@ -362,10 +349,10 @@ describe("COMMANDS.summary", () => {
     const ctx = makeCtxFor(makeMsg({ chatId: 555, text: "/summary", date: DAY_SEC }), env, cd);
     FETCH.set("chat", () => sse(["свежее"]));
     await COMMANDS.summary(ctx, { argText: "" });
-    assert.equal(ctx.chatData._cmdUptoId, 5); // since=max(4,2)=4 → only id 5 was sent
+    assert.equal(ctx.chatData._cmdUptoId, 5);
     const joined = FETCH.chatBody().messages.map(m => JSON.stringify(m.content)).join(" ");
     assert.ok(joined.includes("m5"));
-    assert.ok(!joined.includes("m3")); // no reset to the daily boundary (otherwise m3,m4 would be sent)
+    assert.ok(!joined.includes("m3"));
   });
 
   test("new day (bot TZ) → reset cmd boundary, since drops to the daily boundary (hard floor)", async () => {
@@ -378,12 +365,11 @@ describe("COMMANDS.summary", () => {
     assert.equal(ctx.chatData._cmdDay, "2026-07-15");
     assert.equal(ctx.chatData._cmdUptoId, 5);
     const joined = FETCH.chatBody().messages.map(m => JSON.stringify(m.content)).join(" ");
-    assert.ok(joined.includes("m3")); // since=max(0,2)=2 → m3,m4,m5 were sent
+    assert.ok(joined.includes("m3"));
     assert.ok(joined.includes("m5"));
-    assert.ok(!joined.includes("m1")); // but no deeper than the daily boundary (id<=2)
+    assert.ok(!joined.includes("m1"));
   });
 });
-
 
 describe("/retry (re-run last message, via handleTelegramMessage → handleRetry)", () => {
   test("re-runs the last user message and STORES the chat reply (native storage); /retry not logged", async () => {
@@ -392,13 +378,13 @@ describe("/retry (re-run last message, via handleTelegramMessage → handleRetry
     FETCH.set("chat", () => sse(["норм"]));
     await handleTelegramMessage(makeMsg({ chatType: "private", chatId: 555, text: "/retry", message_id: 99 }), env);
     assert.ok(FETCH.sends().some(s => s.body.text.includes("норм")));
-    // the previous message is already the last history item → re-logged but deduped by message_id (fed once)
+
     const userMsgs = FETCH.chatBody().messages.filter(m => m.role === "user");
     assert.equal(userMsgs.length, 1);
     assert.ok(userMsgs[0].content.includes("как дела"));
     const hist = await dbHistory(env, 555);
-    assert.ok(!hist.some(h => h.content === "/retry"));                       // the /retry call isn't logged
-    assert.ok(hist.some(h => h.role === "assistant" && h.content.includes("норм"))); // the chat reply IS stored
+    assert.ok(!hist.some(h => h.content === "/retry"));
+    assert.ok(hist.some(h => h.role === "assistant" && h.content.includes("норм")));
   });
 
   test("nothing to retry (empty history) → retry_nothing, no LLM call", async () => {
@@ -410,24 +396,20 @@ describe("/retry (re-run last message, via handleTelegramMessage → handleRetry
   });
 
   test("group /retry@bot: replay answers even without a wake word (shouldAnswer NOT re-rolled)", async () => {
-    // The live failure: the bot's reply errored (fallback + /retry hint), the user tapped /retry —
-    // Telegram sends «/retry@<bot>» in groups. The replayed text has no wake word/@mention, so
-    // re-running shouldAnswer would fail the mention check and then the answer_prob roll → silence.
-    // With force the replay answers unconditionally.
+
     const env = makeEnv();
     await seedChat(env, -100500, { history: [
       { role: "user", content: "разве боль одинаковая если источник один?", meta: { message_id: 7 } },
     ] });
     FETCH.set("chat", () => sse(["отвечаю со второй попытки"]));
-    stubRandom(0.99); // the answer_prob roll would LOSE — force must bypass it
+    stubRandom(0.99);
     await handleTelegramMessage(makeMsg({ chat: { id: -100500, type: "group" }, text: "/retry@testbot" }), env);
     assert.ok(FETCH.sends().some(s => s.body.text.includes("отвечаю со второй попытки")));
-    // and the regenerated reply is stored as a normal chat turn
+
     const hist = await dbHistory(env, -100500);
     assert.ok(hist.some(h => h.role === "assistant" && h.content.includes("со второй попытки")));
   });
 });
-
 
 describe("audit: memory and model branches", () => {
   test("memory aliases forget (стереть/clear) and dedupe (повторы)", async () => {
@@ -480,34 +462,33 @@ describe("audit: memory and model branches", () => {
   });
 });
 
-
 describe("summary: «previous summary» deep-link + pointer", () => {
   const hist3 = () => [
     { role: "user", content: "обсуждаем котов" },
     { role: "assistant", content: "коты топ" },
     { role: "user", content: "и собак" },
   ];
-  const SG = -1001234567890; // supergroup → internal id 1234567890
+  const SG = -1001234567890;
 
   test("appendPrevSummaryLink: supergroup w/ prev id appends a deep-link; private/no-id leave text intact", () => {
     assert.equal(
       H.appendPrevSummaryLink("дайджест", SG, 777, "назад"),
       "дайджест\n\n[назад](https://t.me/c/1234567890/777)"
     );
-    assert.equal(H.appendPrevSummaryLink("дайджест", SG, 0, "назад"), "дайджест");   // no previous summary yet
-    assert.equal(H.appendPrevSummaryLink("дайджест", 555, 777, "назад"), "дайджест"); // private chat → no deep-link
+    assert.equal(H.appendPrevSummaryLink("дайджест", SG, 0, "назад"), "дайджест");
+    assert.equal(H.appendPrevSummaryLink("дайджест", 555, 777, "назад"), "дайджест");
   });
 
   test("/summary in a supergroup: links back to the seeded prev summary, then records the new message_id", async () => {
     const env = makeEnv();
-    await seedChat(env, SG, { history: hist3(), _summaryMsgId: 777 }); // a prior summary lives at message 777
+    await seedChat(env, SG, { history: hist3(), _summaryMsgId: 777 });
     FETCH.set("chat", () => sse(["новая сводка"]));
     await handleTelegramMessage(makeMsg({ chat: { id: SG, type: "supergroup" }, text: "/summary" }), env);
 
     const sent = FETCH.sends().at(-1).body.text;
     assert.ok(sent.includes("новая сводка"));
-    assert.ok(sent.includes("t.me/c/1234567890/777")); // deep-link to the PREVIOUS summary
-    // The just-posted summary becomes the next «previous»: pointer advanced to the sent message_id (mock: 5001+).
+    assert.ok(sent.includes("t.me/c/1234567890/777"));
+
     const row = await dbChat(env, SG);
     assert.ok(Number(row.summary_msg_id) >= 5000);
     assert.notEqual(Number(row.summary_msg_id), 777);
@@ -515,27 +496,24 @@ describe("summary: «previous summary» deep-link + pointer", () => {
 
   test("first-ever /summary (no prior) in a supergroup: no link, but the pointer is set for next time", async () => {
     const env = makeEnv();
-    await seedChat(env, SG, { history: hist3() }); // _summaryMsgId defaults to 0
+    await seedChat(env, SG, { history: hist3() });
     FETCH.set("chat", () => sse(["первая сводка"]));
     await handleTelegramMessage(makeMsg({ chat: { id: SG, type: "supergroup" }, text: "/summary" }), env);
 
     const sent = FETCH.sends().at(-1).body.text;
     assert.ok(sent.includes("первая сводка"));
-    assert.ok(!sent.includes("t.me/c/")); // nothing to link back to yet
-    assert.ok(Number((await dbChat(env, SG)).summary_msg_id) >= 5000); // but recorded for the next one
+    assert.ok(!sent.includes("t.me/c/"));
+    assert.ok(Number((await dbChat(env, SG)).summary_msg_id) >= 5000);
   });
 
   test("/summary refusal (nothing new) does NOT move the pointer", async () => {
     const env = makeEnv();
-    await seedChat(env, SG, { history: hist3(), _summaryMsgId: 777, _dailyUptoId: 3 }); // boundary already at last id
+    await seedChat(env, SG, { history: hist3(), _summaryMsgId: 777, _dailyUptoId: 3 });
     await handleTelegramMessage(makeMsg({ chat: { id: SG, type: "supergroup" }, text: "/summary" }), env);
-    assert.equal(FETCH.of("/chat/completions").length, 0);     // no new digest generated
-    assert.equal(Number((await dbChat(env, SG)).summary_msg_id), 777); // pointer untouched
+    assert.equal(FETCH.of("/chat/completions").length, 0);
+    assert.equal(Number((await dbChat(env, SG)).summary_msg_id), 777);
   });
 });
-
-
-
 
 describe("model ids: OpenRouter rolling aliases", () => {
   test("a ~-prefixed alias is accepted by /model summary; junk is still rejected", async () => {
@@ -543,7 +521,7 @@ describe("model ids: OpenRouter rolling aliases", () => {
     await COMMANDS.model(ctx, { argText: "summary ~deepseek/deepseek-flash-latest" });
     assert.equal(ctx.chatData.config.summary_model, "~deepseek/deepseek-flash-latest");
     const out = await COMMANDS.model(ctx, { argText: "summary not a model id" });
-    assert.ok(out.includes("⚠️"));                                          // rejected (locale-independent marker)
-    assert.equal(ctx.chatData.config.summary_model, "~deepseek/deepseek-flash-latest"); // unchanged
+    assert.ok(out.includes("⚠️"));
+    assert.equal(ctx.chatData.config.summary_model, "~deepseek/deepseek-flash-latest");
   });
 });
