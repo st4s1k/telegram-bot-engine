@@ -13,6 +13,8 @@ export interface Env {
   DB: D1Database;
   AI: Ai;             // Workers AI — embeddings for long-term memory (RAG)
   VECTORIZE: Vectorize; // Vectorize index for semantic memory
+  LLM_QUEUE?: Queue;  // optional: when bound, webhook acks immediately and LLM work runs in the consumer
+
   TELEGRAM_BOT_TOKEN?: string;
   TELEGRAM_WEBHOOK_SECRET?: string; // if set, the fetch handler requires Telegram's X-Telegram-Bot-Api-Secret-Token header to match
   OPENROUTER_API_KEY?: string;
@@ -22,6 +24,7 @@ export interface Env {
   OPENROUTER_TITLE?: string;
   OPENROUTER_VISION_MODEL?: string;
   OPENROUTER_SUMMARY_MODEL?: string;
+  OPENROUTER_FALLBACK_MODEL?: string; // fast model used when the primary times out / returns empty / hits length
   MAX_HISTORY_CHARS?: string;
   MAX_TOKENS?: string;
   ENABLE_RAG?: string;
@@ -235,6 +238,7 @@ export interface BotConfig {
   model: string;
   visionModel: string;
   summaryModel: string;
+  fallbackModel: string;
   history_chars: number;
   maxTokens: number;
   rag: boolean;
@@ -293,6 +297,8 @@ export interface Ctx {
   _trace?: Trace;
   /** transient: what the reply path recalled for this message — raw query, rewritten query, dated facts (attached to the LLM trace event) */
   _recall?: { raw: string; query: string; facts: string[] };
+  /** transient: this /summary invocation is the queued follow-up (curation already ran); skip re-curate + re-enqueue */
+  _summaryFollowup?: boolean;
 }
 
 export interface CommandMode {

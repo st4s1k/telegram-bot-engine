@@ -3,7 +3,9 @@
 // cost deduction from the final usage chunk, graceful degradation to fallbacks.
 
 import {
-  GETFILE_TIMEOUT_MS, LLM_IDLE_TIMEOUT_MS, LLM_TIMEOUT_MS, LLM_REASONING_RETRY_MIN_TOKENS,
+  GETFILE_TIMEOUT_MS, LLM_IDLE_TIMEOUT_MS, LLM_IDLE_TIMEOUT_LONG_MS, LLM_TIMEOUT_MS,
+  LLM_TIMEOUT_SUMMARY_MS, LLM_TIMEOUT_REWRITE_MS, LLM_REASONING_RETRY_MIN_TOKENS,
+  LLM_REASONING_TOKEN_RESERVE,
   EFFORT_SCALE, MODEL_META_TTL_MS, MODEL_META_FAIL_TTL_MS, MODEL_META_TIMEOUT_MS,
 } from "./constants";
 import { newReqId, formatWithMeta, getUserMeta } from "./utils";
@@ -210,6 +212,26 @@ export function planReasoning(meta: ReasoningMeta | null, on: boolean, want: str
   return { reasoning: { ...(effort ? { effort } : {}), exclude: true }, thinking: true, effort, forced: false };
 }
 
+export function llmHardTimeoutMs(kind?: string): number {
+  if (kind === "summary" || kind === "curation") return LLM_TIMEOUT_SUMMARY_MS;
+  if (kind === "rewrite") return LLM_TIMEOUT_REWRITE_MS;
+  return LLM_TIMEOUT_MS;
+}
+
+export function llmIdleTimeoutMs(kind?: string): number {
+  if (kind === "summary" || kind === "curation") return LLM_IDLE_TIMEOUT_LONG_MS;
+  return LLM_IDLE_TIMEOUT_MS;
+}
+
+// Visible-answer cap plus a reasoning reserve when the model is thinking. Reasoning tokens count
+// against max_tokens on most providers; without the reserve a long think hits finish=length with empty content.
+export function outputMaxTokens(visible: number, thinking: boolean): number | undefined {
+  const visOk = Number.isFinite(visible) && visible > 0;
+  if (!thinking) return visOk ? visible : undefined;
+  const vis = visOk ? visible : 4000;
+  return vis + LLM_REASONING_TOKEN_RESERVE;
+}
+
 // Shared core of the OpenRouter request: headers, timeout, error handling, parsing.
 // messages — an already-assembled array (text-only or with image_url). tag — for logs.
 // Some "thinking" endpoints refuse to run without reasoning (e.g. z-ai/glm-*): HTTP 400
@@ -219,19 +241,45 @@ const REASONING_MANDATORY_RE = /reasoning is mandatory|cannot be disabled/i;
 // Per-call metadata a caller may ask for (onMeta): the stream's finish_reason — "length" means the reply was
 // cut by max_tokens, so its last line may be a fragment (a caller can drop it rather than apply a partial line).
 export interface LLMMeta { finishReason?: string }
+interface CallOpts {
+  tag?: string; extraLog?: Record<string, unknown>; ctx?: Ctx | null; modelOverride?: string; maxTokens?: number; reasoning?: boolean; onMeta?: (m: LLMMeta) => void;
+  effort?: string;
+  mandatoryRetry?: boolean;
+  kind?: string;
+  /** internal: this is the timeout/empty/length recovery call — do not recurse */
+  fallbackTried?: boolean;
+}
+
+interface CallResult { text: string; outcome: string; finish?: string }
+
 export async function callOpenRouter(
   cfg: BotConfig,
   messages: LLMMessage[],
-  { tag = "req", extraLog = {}, ctx = null, modelOverride = "", maxTokens, reasoning, effort, onMeta, kind: kindOpt, mandatoryRetry = false }: {
-    tag?: string; extraLog?: Record<string, unknown>; ctx?: Ctx | null; modelOverride?: string; maxTokens?: number; reasoning?: boolean; onMeta?: (m: LLMMeta) => void;
-    /** reasoning effort (minimal|low|medium|high; "" = the model's default); default cfg.reasoning_effort */
-    effort?: string;
-    /** internal: this is the retry after "reasoning is mandatory" — see below */
-    mandatoryRetry?: boolean;
-    /** what this call is for, in the trace journal: reply | preview | rewrite | curation | summary | vision | <pack command> (default: reply) */
-    kind?: string;
-  } = {},
+  opts: CallOpts = {},
 ): Promise<string> {
+  const first = await callOpenRouterOnce(cfg, messages, opts);
+  if (opts.fallbackTried || (opts.kind || "") === "rewrite") return first.text;
+  const recover = first.outcome === "timeout_hard" || first.outcome === "timeout_idle"
+    || first.outcome === "empty" || first.outcome === "stream_error"
+    || (first.finish === "length" && (first.outcome === "empty" || opts.kind === "summary" || opts.kind === "curation"));
+  if (!recover) return first.text;
+  const fbModel = cfg.fallbackModel || "openrouter/free";
+  const usedModel = opts.modelOverride || cfg.openrouterModel;
+  const thinking = opts.reasoning ?? cfg.reasoning;
+  // Already on the fast path (fallback model, reasoning off) → nothing cheaper to try.
+  if (usedModel === fbModel && !thinking) return first.text;
+  logLLM(cfg, (opts.tag || "req") + "_fallback", { model: usedModel, fallback: fbModel, outcome: first.outcome });
+  const second = await callOpenRouterOnce(cfg, messages, {
+    ...opts, modelOverride: fbModel, reasoning: false, fallbackTried: true,
+  });
+  return second.text;
+}
+
+async function callOpenRouterOnce(
+  cfg: BotConfig,
+  messages: LLMMessage[],
+  { tag = "req", extraLog = {}, ctx = null, modelOverride = "", maxTokens, reasoning, effort, onMeta, kind: kindOpt, mandatoryRetry = false }: CallOpts = {},
+): Promise<CallResult> {
   const rid = newReqId();
   const model = modelOverride || cfg.openrouterModel;
   const fb = getPersonaTexts(cfg.lang); // persona fallbacks in the needed locale (the pack is already registered)
@@ -243,11 +291,16 @@ export async function callOpenRouter(
   const want = String(effort ?? cfg.reasoning_effort ?? "");
   const plan = planReasoning(await getReasoningMeta(cfg, model), useReasoning, want, mandatoryRetry);
   const capTok = maxTokens ?? cfg.maxTokens;
+  // Mandatory-reasoning retry used to lift a tight aux cap to 8000 because hidden reasoning ate it.
+  // The reserve below is larger than that lift; keep the lift as a floor on the VISIBLE cap so a
+  // 2000-token summary still has room even if the reserve constant is lowered later.
   const lift = mandatoryRetry || (plan.thinking && maxTokens !== undefined);
-  const maxTok = lift && Number.isFinite(capTok) && capTok > 0 ? Math.max(capTok, LLM_REASONING_RETRY_MIN_TOKENS) : capTok;
+  const visible = lift && Number.isFinite(capTok) && capTok > 0 ? Math.max(capTok, LLM_REASONING_RETRY_MIN_TOKENS) : capTok;
+  const maxTok = outputMaxTokens(visible, plan.thinking);
+  const maxTokN = Number.isFinite(maxTok) && (maxTok as number) > 0 ? (maxTok as number) : 0;
   // For the journal: what this call actually asked for (and what the chat wanted, when the model made us differ).
   const request: Record<string, unknown> = {
-    reasoning: plan.reasoning, max_tokens: Number.isFinite(maxTok) && maxTok > 0 ? maxTok : null,
+    reasoning: plan.reasoning, max_tokens: maxTokN > 0 ? maxTokN : null,
     ...(plan.forced ? { wanted: "off" } : useReasoning && want && want !== plan.effort ? { wanted: want } : {}),
   };
   const payload = {
@@ -265,7 +318,7 @@ export async function callOpenRouter(
     // Response length limit. We add the field only for a valid value > 0 — otherwise let
     // the model use its own default. Guards against overly long responses (but not against slow
     // reasoning itself).
-    ...(Number.isFinite(maxTok) && maxTok > 0 ? { max_tokens: maxTok } : {}),
+    ...(maxTokN > 0 ? { max_tokens: maxTokN } : {}),
     // We ask OpenRouter to return usage with the actual cost (it arrives in the final chunk).
     usage: { include: true },
   };
@@ -282,14 +335,21 @@ export async function callOpenRouter(
   if (cfg.openrouterApiKey) headers.Authorization = "Bearer " + cfg.openrouterApiKey;
   if (cfg.openrouterTitle) headers["X-Title"] = asciiHeader(cfg.openrouterTitle);
 
-  // Two timers: the overall cap (a safeguard) and idle (reset on every chunk).
+  // Two timers: the overall cap (a safeguard) and idle (reset on every chunk). Caps depend on kind.
   const ac = new AbortController();
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
+  const idleMs = llmIdleTimeoutMs(kind);
+  const hardMs = llmHardTimeoutMs(kind);
   const armIdle = () => {
     if (idleTimer) clearTimeout(idleTimer);
-    idleTimer = setTimeout(() => ac.abort("idle"), LLM_IDLE_TIMEOUT_MS);
+    idleTimer = setTimeout(() => ac.abort("idle"), idleMs);
   };
-  const hardTimer = setTimeout(() => ac.abort("hard"), LLM_TIMEOUT_MS);
+  const hardTimer = setTimeout(() => ac.abort("hard"), hardMs);
+
+  // Stream counters live outside the try so a timeout abort can still journal them.
+  let chunks = 0, reasoningChars = 0, streamError = "";
+  let finishReason: string | undefined;
+  const maxTokSeen = maxTokN;
 
   try {
     armIdle();
@@ -313,12 +373,12 @@ export async function callOpenRouter(
       if (res.status === 400 && !plan.thinking && REASONING_MANDATORY_RE.test(body)) {
         logLLM(cfg, tag + "_retry_reasoning", { rid, elapsed });
         llmStat({ rid, tag, model, elapsed, outcome: "retry_reasoning" });
-        return callOpenRouter(cfg, messages, { tag, extraLog, ctx, modelOverride, maxTokens, reasoning: true, effort, onMeta, kind, mandatoryRetry: true });
+        return callOpenRouterOnce(cfg, messages, { tag, extraLog, ctx, modelOverride, maxTokens, reasoning: true, effort, onMeta, kind: kindOpt, mandatoryRetry: true });
       }
-      if (res.status === 402) return fb.fallbackNoCredits;
-      return fb.fallbackError;
+      if (res.status === 402) return { text: fb.fallbackNoCredits, outcome: "http_402" };
+      return { text: fb.fallbackError, outcome: "http_" + res.status };
     }
-    if (!res.body) { await record("no_body"); return fb.fallbackError; }
+    if (!res.body) { await record("no_body"); return { text: fb.fallbackError, outcome: "no_body" }; }
 
     // We read the SSE stream: lines of the form `data: {json}`. We concatenate delta.content; usage —
     // in one of the final chunks. On every received piece we re-arm the idle timer.
@@ -327,9 +387,6 @@ export async function callOpenRouter(
     let buffer = "";
     let content = "";
     let cost = NaN;
-    let finishReason: string | undefined;
-    // For the trace when nothing visible arrives: how many chunks came, how much hidden reasoning, a mid-stream error.
-    let chunks = 0, reasoningChars = 0, streamError = "";
 
     for (;;) {
       const { done, value } = await reader.read();
@@ -368,15 +425,15 @@ export async function callOpenRouter(
       llmStat({ rid, tag, model, elapsed, outcome: "empty" });
       // Say WHY it was empty (the journal used to show just `empty`, finish null): a stream error, the cap spent
       // on reasoning (finish "length"), or the model simply sending nothing.
-      await record(streamError ? "stream_error" : "empty", { finish: finishReason, response: JSON.stringify({ chunks, reasoningChars, finish: finishReason ?? null, max_tokens: maxTok ?? null, error: streamError || undefined }) });
-      return fb.fallbackError;
+      await record(streamError ? "stream_error" : "empty", { finish: finishReason, response: JSON.stringify({ chunks, reasoningChars, finish: finishReason ?? null, max_tokens: maxTokN || null, error: streamError || undefined }) });
+      return { text: fb.fallbackError, outcome: streamError ? "stream_error" : "empty", finish: finishReason };
     }
     logLLM(cfg, tag + "_ok", { rid, elapsed, len: content.length, cost });
     llmStat({ rid, tag, model, elapsed, outcome: "ok", cost });
     await record("ok", { cost, finish: finishReason, response: content });
     if (ctx && Number.isFinite(cost) && cost > 0) addSpend(ctx, cost);
     try { onMeta?.({ finishReason }); } catch { /* caller's problem, never ours */ }
-    return content;
+    return { text: content, outcome: "ok", finish: finishReason };
   } catch (e: any) {
     const elapsed = Date.now() - startTs;
     // Our timers abort the request via ac.abort(reason). On abort WITH an argument, fetch
@@ -384,15 +441,15 @@ export async function callOpenRouter(
     // so we detect the timeout by ac.signal.aborted (e.name is kept as a fallback).
     if (ac.signal.aborted || e?.name === "AbortError" || e?.name === "TimeoutError") {
       const reason = ac.signal.reason === "idle" ? "idle" : "hard";
-      console.warn("LLM timeout", { rid, tag, elapsed, model, reason });
+      console.warn("LLM timeout", { rid, tag, elapsed, model, reason, chunks, reasoningChars });
       llmStat({ rid, tag, model, elapsed, outcome: "timeout_" + reason });
-      await record("timeout_" + reason);
-      return fb.fallbackError;
+      await record("timeout_" + reason, { finish: finishReason, response: JSON.stringify({ chunks, reasoningChars, finish: finishReason ?? null, max_tokens: maxTokSeen || null, error: streamError || undefined, reason }) });
+      return { text: fb.fallbackError, outcome: "timeout_" + reason, finish: finishReason };
     }
     console.error("LLM fetch error:", { rid, tag, elapsed, msg: e?.message || e });
     llmStat({ rid, tag, model, elapsed, outcome: "error" });
     await record("error", { response: String(e?.message || e) });
-    return fb.fallbackError;
+    return { text: fb.fallbackError, outcome: "error" };
   } finally {
     if (idleTimer) clearTimeout(idleTimer);
     clearTimeout(hardTimer);

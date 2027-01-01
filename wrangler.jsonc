@@ -6,6 +6,9 @@
   "main": "src/index.ts",
   "compatibility_date": "2025-10-31",
   "observability": { "enabled": true },
+  // Queue consumers default to 30s CPU. Long SSE streams are mostly I/O, but JSON-parsing
+  // several minutes of tokens can exceed that — raise to the platform max (5 min).
+  "limits": { "cpu_ms": 300000 },
   "vars": {
     "OPENROUTER_HOST": "https://openrouter.ai/api/v1",
     "OPENROUTER_MODEL": "openrouter/free",
@@ -30,5 +33,22 @@
     // For a non-UTC BOT_TZ, set the UTC cron(s) to hit 08:00 LOCAL — two entries cover DST (see the
     // deployment pack's wrangler.jsonc, e.g. "0 5"/"0 6" for Europe/Chisinau).
     "crons": ["0 8 * * *"]
+  },
+  // LLM work is queued so the Telegram webhook can 200 immediately. Create with:
+  //   npx wrangler queues create telegram-bot-engine-llm
+  //   npx wrangler queues create telegram-bot-engine-llm-dlq
+  "queues": {
+    "producers": [
+      { "binding": "LLM_QUEUE", "queue": "telegram-bot-engine-llm" }
+    ],
+    "consumers": [
+      {
+        "queue": "telegram-bot-engine-llm",
+        "max_batch_size": 1,
+        "max_batch_timeout": 1,
+        "max_retries": 3,
+        "dead_letter_queue": "telegram-bot-engine-llm-dlq"
+      }
+    ]
   }
 }
