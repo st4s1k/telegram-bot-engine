@@ -1,5 +1,3 @@
-// Queue offload: webhook acks immediately when LLM_QUEUE is bound; the consumer
-// runs the update; duplicate jobs are skipped; cron enqueues per-chat phases.
 import {
   test, describe, assert,
   makeEnv, makeMsg, seedChat,

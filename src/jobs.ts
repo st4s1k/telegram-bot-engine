@@ -1,8 +1,4 @@
 /* ================= QUEUE CONSUMER ================= */
-// Dispatches LLM jobs. Telegram updates, /summary follow-ups, and per-chat cron phases
-// each get their own consumer invocation (max_batch_size 1) so a long curation cannot
-// starve the digest, and a 15-minute wall clock covers several minutes of reasoning.
-
 import { handleTelegramMessage, runDailyChatPhase } from "./flow";
 import { COMMANDS, TECH_COMMANDS } from "./commands";
 import { getChatData, flushChatData } from "./storage";

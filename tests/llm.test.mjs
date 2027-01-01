@@ -343,7 +343,6 @@ describe("audit: LLM edge cases", () => {
     vi.useFakeTimers();
     try {
       FETCH.set("chat", () => new Promise(() => {})); // the response never arrives
-      // Same model as the fallback + reasoning off → no recovery retry (the hanging fetch would stall the test).
       const p = callOpenRouter(getGlobalConfig(makeEnv({ ENABLE_REASONING: "false", OPENROUTER_FALLBACK_MODEL: "test/model" })), msgs());
       await vi.advanceTimersByTimeAsync(LLM_IDLE_TIMEOUT_MS); // the idle timer fires → ac.abort("idle")
       assert.equal(await p, FALLBACK_LLM_ERROR);

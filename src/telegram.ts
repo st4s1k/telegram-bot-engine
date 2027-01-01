@@ -142,7 +142,6 @@ export async function sendTyping(ctx: Ctx): Promise<void> {
   }
 }
 
-// Keep the "typing…" indicator alive for a long reasoning call (Telegram drops it after ~5s).
 export async function withTyping<T>(ctx: Ctx, fn: () => Promise<T>): Promise<T> {
   await sendTyping(ctx);
   const timer = setInterval(() => { void sendTyping(ctx); }, TYPING_INTERVAL_MS);
