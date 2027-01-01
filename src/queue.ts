@@ -1,4 +1,3 @@
-/* ================= QUEUE (producer + job contract) ================= */
 import { JOB_DONE_TTL_SEC } from "./constants";
 import type { Env, TgMessage } from "./types";
 

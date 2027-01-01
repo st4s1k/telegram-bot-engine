@@ -1,16 +1,4 @@
 #!/usr/bin/env node
-// Read the observability journal (trace_events) of a LIVE deployment from the terminal — the same views as
-// /admin trace | event, without Telegram. Uses `wrangler d1 execute --remote` with the deployment's
-// wrangler.jsonc (real database id), so a logged-in wrangler session (or CLOUDFLARE_API_TOKEN) is enough.
-//
-//   node scripts/trace.mjs --config <path/to/deployment/wrangler.jsonc> stats [hours=24]
-//   node scripts/trace.mjs --config … list <chatId> [n=10]        newest traces of a chat, one line each
-//   node scripts/trace.mjs --config … trace <traceId>              one trace, every event
-//   node scripts/trace.mjs --config … event <id>                   one event in full (LLM: prompt / question / memory / response)
-//   node scripts/trace.mjs --config … errors [hours=24]            error events across chats
-//   node scripts/trace.mjs --config … find <chatId> <substring>    LLM events whose question/response contains the text
-//
-// --db <name> overrides the D1 database name (default: the first `database_name` in the config).
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
@@ -23,7 +11,6 @@ const [cmd, ...rest] = argv;
 const dbName = dbOverride || (readFileSync(config, "utf8").match(/"database_name"\s*:\s*"([^"]+)"/) || [])[1];
 if (!dbName) { console.error("no database_name in " + config + " (use --db)"); process.exit(1); }
 
-// Windows: .cmd shims need a shell, and a shell needs the arguments quoted (the SQL has spaces and quotes).
 const win = process.platform === "win32";
 const shq = (a) => (win && /[\s"]/.test(a) ? "\"" + a.replace(/"/g, "\\\"") + "\"" : a);
 function sql(query) {

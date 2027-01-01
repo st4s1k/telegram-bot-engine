@@ -1,7 +1,7 @@
 import * as H from "./harness.mjs";
 const {
   test, describe, assert, WORKER,
-  // worker.js — functions and constants
+
   toMarkdownV2, sendTelegramMessage, sendAndStore, isFallbackMessage,
   dedupeHistory, collapseConsecutiveDuplicates, trimHistoryByChars, historyChars,
   appendHistory, updateHistoryMessage,
@@ -24,16 +24,11 @@ const {
   handleTelegramMessage, COMMANDS, LLM_COMMANDS, TECH_COMMANDS,
   RANDOM_HANDLERS,
   TELEGRAM_MSG_LIMIT, HISTORY_HARD_CAP_ITEMS, FALLBACK_LLM_ERROR, FALLBACK_NO_CREDITS,
-  // harness
+
   makeEnv, makeMsg, makeKV, makeCtxFor, photoSizes, sse, jsonResp, streamResp,
   stubRandom, restoreRandom, CONSOLE, clearConsole, FETCH, newFetch,
   seedChat, dbChat, dbHistory, dbMemories, buildBotCommands, LEAVE_COMMANDS,
 } = H;
-
-
-/* ====================================================================== */
-/* =====================  /admin  ===================================== */
-/* ====================================================================== */
 
 describe("COMMANDS.admin", () => {
   async function adminEnv() {
@@ -60,7 +55,6 @@ describe("COMMANDS.admin", () => {
     assert.match(await COMMANDS.admin(ctx, { argText: "" }), /Админ-команды/);
   });
 
-  // --- admin list via env ADMIN_USERNAMES ---
   test("ADMIN_USERNAMES: anyone from the CSV list (with spaces) is an admin", async () => {
     const env = makeEnv({ ADMIN_USERNAMES: "alice, admin , Bob" });
     for (const u of ["alice", "bob", "admin"]) {
@@ -74,7 +68,7 @@ describe("COMMANDS.admin", () => {
     const ok = makeCtxFor(makeMsg({ from: { id: 999, username: "stranger" }, chatType: "private" }), env);
     assert.match(await COMMANDS.admin(ok, { argText: "" }), /Админ-команды/);
     const no = makeCtxFor(makeMsg({ from: { id: 123, username: "stranger" }, chatType: "private" }), env);
-    assert.equal(await COMMANDS.admin(no, { argText: "" }), null); // a different id is not an admin
+    assert.equal(await COMMANDS.admin(no, { argText: "" }), null);
   });
   test("ADMIN_USERNAMES: case-insensitive username comparison", async () => {
     const env = makeEnv({ ADMIN_USERNAMES: "alice" });
@@ -115,14 +109,14 @@ describe("COMMANDS.admin", () => {
     const out = await COMMANDS.admin(ctx, { argText: "chat -100 /rp ты вежливый" });
     assert.ok(out.includes("rp"));
     assert.ok(out.includes("принята"));
-    assert.equal((await dbChat(env, -100)).role, "ты вежливый"); // target chat updated in D1
+    assert.equal((await dbChat(env, -100)).role, "ты вежливый");
   });
   test("chat <id> /<cmd>: info reads the target chat's status (its model, not the admin's)", async () => {
     const ctx = makeCtxFor(adminMsg(), await adminEnv());
     const out = await COMMANDS.admin(ctx, { argText: "chat -100 /info" });
     assert.ok(out.includes("info"));
     assert.ok(out.includes("🎭"));
-    assert.ok(out.includes("m/x")); // the TARGET chat's model (config.model), not the admin's default test/model
+    assert.ok(out.includes("m/x"));
   });
   test("chat <id> /<cmd>: model requests the price of the target chat's model, not the admin's default", async () => {
     const ctx = makeCtxFor(adminMsg(), await adminEnv());
@@ -134,7 +128,7 @@ describe("COMMANDS.admin", () => {
   test("chat <id> /<cmd>: an LLM preview does NOT persist to the target chat (memory/history/spend)", async () => {
     const env = makeEnv();
     await seedChat(env, -100, {
-      config: { rag: true }, // curation enabled on the TARGET chat
+      config: { rag: true },
       spend: 0.01, spendCount: 2,
       history: [
         { role: "user", content: "меня зовут Иван, работаю в Кишинёве", meta: { message_id: 1 } },
@@ -143,14 +137,13 @@ describe("COMMANDS.admin", () => {
       ],
     });
     const ctx = makeCtxFor(adminMsg(), env);
-    // If curation ran (a bug), this response would be parsed into facts and sent to addMemory
-    // (write-through, bypassing the skipped flush) → it would leak into the target chat's memory.
+
     FETCH.set("chat", () => sse(["- Ивана зовут Иван\n- Любит рыбалку"], { cost: 0.05 }));
     const out = await COMMANDS.admin(ctx, { argText: "chat -100 /summary" });
-    assert.ok(out.includes("summary"));                    // the preview response returned to the admin
-    assert.equal((await dbMemories(env, -100)).length, 0);  // curation suppressed in preview — facts did not leak
-    assert.equal((await dbHistory(env, -100)).length, 3);   // the target chat's history is untouched
-    assert.equal(Number((await dbChat(env, -100)).spend), 0.01); // existing spend not overwritten/not increased
+    assert.ok(out.includes("summary"));
+    assert.equal((await dbMemories(env, -100)).length, 0);
+    assert.equal((await dbHistory(env, -100)).length, 3);
+    assert.equal(Number((await dbChat(env, -100)).spend), 0.01);
   });
   test("chat <id> /<command> runs the command in the target chat (chat_cmd stays an alias)", async () => {
     const env = await adminEnv();
@@ -179,18 +172,18 @@ describe("COMMANDS.admin", () => {
     assert.match(out, /превью ответа/);
     assert.ok(out.includes("превью-ответ"), out);
     const calls = FETCH.of("/chat/completions");
-    assert.equal(calls.length, 2); // 1: the recall query rewrite (there is prior history), 2: the reply
+    assert.equal(calls.length, 2);
     const reply = calls[1].body.messages;
     const sys = reply[0].content;
-    assert.ok(sys.includes("зубной имплант"), sys);                        // the target chat's memory recalled (dated)
+    assert.ok(sys.includes("зубной имплант"), sys);
     assert.ok(/\[\d{4}-\d{2}-\d{2}\] Лена планирует/.test(sys), sys);
-    assert.ok(sys.includes("ты вежливый"), sys);                          // the target chat's role
-    assert.ok(reply.some(m => m.role === "user" && m.content.includes("болят зубы")));   // its history
-    assert.ok(reply.at(-1).content.includes("а она решилась на имплант?"));            // the text itself
-    assert.equal(FETCH.sends().length, 0);                                  // nothing posted anywhere
-    assert.equal((await dbHistory(env, -100)).length, 2);                   // history untouched
-    assert.equal(Number((await dbChat(env, -100)).spend), 0.01);            // spend not persisted
-    assert.equal((await H.dbMemories(env, -100)).length, 1);                // memory untouched
+    assert.ok(sys.includes("ты вежливый"), sys);
+    assert.ok(reply.some(m => m.role === "user" && m.content.includes("болят зубы")));
+    assert.ok(reply.at(-1).content.includes("а она решилась на имплант?"));
+    assert.equal(FETCH.sends().length, 0);
+    assert.equal((await dbHistory(env, -100)).length, 2);
+    assert.equal(Number((await dbChat(env, -100)).spend), 0.01);
+    assert.equal((await H.dbMemories(env, -100)).length, 1);
   });
   test("chat <id> without a tail is still the session details", async () => {
     const ctx = makeCtxFor(adminMsg(), await adminEnv());
@@ -202,11 +195,6 @@ describe("COMMANDS.admin", () => {
     assert.match(out, /недопустимая команда/i);
   });
 });
-
-
-/* ====================================================================== */
-/* =====================  handleTelegramMessage (routing)  ============= */
-/* ====================================================================== */
 
 describe("handleTelegramMessage", () => {
   test("plain text in a private chat → replies, history in D1 (input + reply)", async () => {
@@ -239,7 +227,7 @@ describe("handleTelegramMessage", () => {
     await seedChat(env, 555, { paused: true });
     await handleTelegramMessage(makeMsg({ chatType: "private", chatId: 555, text: "эй" }), env);
     assert.equal(FETCH.sends().length, 0);
-    assert.equal((await dbHistory(env, 555)).at(-1).content, "эй"); // incoming message logged
+    assert.equal((await dbHistory(env, 555)).at(-1).content, "эй");
   });
 
   test("while paused, the /resume command is processed", async () => {
@@ -254,11 +242,11 @@ describe("handleTelegramMessage", () => {
     const env = makeEnv();
     await seedChat(env, 555, { history: [{ role: "user", content: "раньше", meta: { message_id: 1 } }] });
     await handleTelegramMessage(makeMsg({ chatType: "private", chatId: 555, message_id: 50, text: "/help" }), env);
-    assert.equal(FETCH.sends().length, 1); // the /help reply is still sent to the chat
+    assert.equal(FETCH.sends().length, 1);
     const hist = await dbHistory(env, 555);
-    assert.ok(!hist.some(h => h.content === "/help")); // the command call is not logged
-    assert.ok(!hist.some(h => h.role === "assistant")); // and the reply isn't either (skipHistory)
-    assert.equal(hist.length, 1); // only the previous message
+    assert.ok(!hist.some(h => h.content === "/help"));
+    assert.ok(!hist.some(h => h.role === "assistant"));
+    assert.equal(hist.length, 1);
   });
 
   test("updates the chat name (_name) from the incoming message", async () => {
@@ -271,10 +259,10 @@ describe("handleTelegramMessage", () => {
   test("unknown /command in a private chat → hint, no LLM call, not stored in history", async () => {
     const env = makeEnv();
     await handleTelegramMessage(makeMsg({ chatType: "private", chatId: 555, text: "/foobar" }), env);
-    assert.equal(FETCH.of("/chat/completions").length, 0); // no LLM turn
+    assert.equal(FETCH.of("/chat/completions").length, 0);
     assert.equal(FETCH.sends().length, 1);
-    assert.ok(FETCH.sends()[0].body.text.includes("/foobar")); // names the unknown command
-    assert.equal((await dbHistory(env, 555)).length, 0);       // neither the call nor the hint is logged
+    assert.ok(FETCH.sends()[0].body.text.includes("/foobar"));
+    assert.equal((await dbHistory(env, 555)).length, 0);
   });
 
   test("unknown /command@ourbot in a group → hint (addressed to us)", async () => {
@@ -286,41 +274,36 @@ describe("handleTelegramMessage", () => {
 
   test("unknown /command@otherbot in a group → silent (it's for another bot)", async () => {
     const env = makeEnv();
-    await seedChat(env, -100, { config: { random: false } }); // not addressed → no random roll → deterministic
+    await seedChat(env, -100, { config: { random: false } });
     await handleTelegramMessage(makeMsg({ chatType: "group", chatId: -100, text: "/foobar@otherbot" }), env);
     assert.equal(FETCH.sends().length, 0);
   });
 
   test("bare unknown /command in a group (not addressed) → no hint", async () => {
     const env = makeEnv();
-    const cd = { random: false }; // also disable random throws so the only possible send would be the hint
+    const cd = { random: false };
     await seedChat(env, -100, { config: cd });
     await handleTelegramMessage(makeMsg({ chatType: "group", chatId: -100, text: "/foobar" }), env);
     assert.equal(FETCH.sends().length, 0);
   });
 });
 
-
-/* ====================================================================== */
-/* =====================  fetch ENTRY POINT  ========================== */
-/* ====================================================================== */
-
 describe("default.fetch (webhook)", () => {
   const ctxObj = { waitUntil() {} };
   const post = (update) => ({ method: "POST", json: async () => update });
 
   test("menu self-sync on deploy: the FIRST update in an isolate pushes setMyCommands, later ones skip", async () => {
-    H._resetMenuSyncMemo(); // simulate a fresh isolate (as after a deploy)
+    H._resetMenuSyncMemo();
     const env = makeEnv();
     let bg;
     const capturingCtx = { waitUntil(p) { bg = p; } };
     FETCH.set("chat", () => sse(["хай"]));
     await WORKER.fetch(post({ update_id: 900, message: makeMsg({ chatType: "private", chatId: 555, text: "привет" }) }), env, capturingCtx);
-    assert.ok(bg); // the background sync was scheduled…
-    await bg;      // …let it finish
+    assert.ok(bg);
+    await bg;
     const syncCalls = FETCH.of("/setMyCommands").length;
     assert.ok(syncCalls > 0, "fresh isolate + new fingerprint → the menu is pushed");
-    // A second update in the SAME isolate: the memo skips even the KV check — no new waitUntil, no new calls.
+
     bg = undefined;
     await WORKER.fetch(post({ update_id: 901, message: makeMsg({ chatType: "private", chatId: 555, text: "ещё" }) }), env, capturingCtx);
     assert.equal(bg, undefined);
@@ -355,8 +338,8 @@ describe("default.fetch (webhook)", () => {
     const upd = { update_id: 77, message: makeMsg({ chatType: "private", chatId: 555, text: "привет" }) };
     await WORKER.fetch(post(upd), env, ctxObj);
     assert.equal(FETCH.sends().length, 1);
-    await WORKER.fetch(post(upd), env, ctxObj); // the same update_id
-    assert.equal(FETCH.sends().length, 1); // not processed the second time
+    await WORKER.fetch(post(upd), env, ctxObj);
+    assert.equal(FETCH.sends().length, 1);
   });
 
   test("KV failure in dedup is fail-open → the message is still processed", async () => {
@@ -366,13 +349,13 @@ describe("default.fetch (webhook)", () => {
     const upd = { update_id: 4242, message: makeMsg({ chatType: "private", chatId: 555, text: "привет" }) };
     const res = await WORKER.fetch(post(upd), env, ctxObj);
     assert.equal(await res.text(), "ok");
-    assert.equal(FETCH.sends().length, 1); // processed despite KV being down (not dropped)
+    assert.equal(FETCH.sends().length, 1);
     assert.ok(CONSOLE.warn.some(l => l.includes("dedup check failed")));
   });
 
   test("an error in the handler is swallowed → always ok", async () => {
     const env = makeEnv();
-    delete env.DB; // appendHistory throws (no DB) → WORKER.fetch catches it
+    delete env.DB;
     FETCH.set("chat", () => sse(["ок"]));
     const upd = { update_id: 3, message: makeMsg({ chatType: "private", text: "привет" }) };
     const res = await WORKER.fetch(post(upd), env, ctxObj);
@@ -390,21 +373,16 @@ describe("default.fetch (webhook)", () => {
     const upd = { update_id: 10, message: { chat: { id: 555, type: "private" }, from: { first_name: "A" }, message_id: 1, sticker: { file_id: "s", file_unique_id: "u", emoji: "😂" } } };
     const res = await WORKER.fetch(post(upd), env, ctxObj);
     assert.equal(await res.text(), "ok");
-    assert.equal(FETCH.sends().length, 0); // vision off → note only
+    assert.equal(FETCH.sends().length, 0);
     assert.ok((await dbHistory(env, 555)).at(-1).content.includes("[стикер"));
   });
 });
-
-
-/* ====================================================================== */
-/* ========  EXTRA AUDIT COVERAGE (edge branches/error paths)  ======== */
-/* ====================================================================== */
 
 describe("audit: entry point and routing", () => {
   test("a D1 write error in finally is swallowed (not rethrown)", async () => {
     const env = makeEnv();
     const realDB = env.DB;
-    // Break only the state UPSERT (flushChatData); history (messages) writes normally.
+
     env.DB = {
       prepare(sql) {
         if (sql.includes("INSERT INTO chats")) return { bind: () => ({ run: async () => { throw new Error("d1 down"); } }) };
@@ -431,7 +409,7 @@ describe("audit: entry point and routing", () => {
     };
     FETCH.set("chat", () => sse(["ок"]));
     await handleTelegramMessage(makeMsg({ chatType: "private", chatId: 556, text: "привет" }), env);
-    const alerts = FETCH.sends().filter(s => s.body.chat_id === 999); // the reply goes to 556, the alert to 999
+    const alerts = FETCH.sends().filter(s => s.body.chat_id === 999);
     assert.equal(alerts.length, 1);
     assert.ok(alerts[0].body.text.includes("getChatData"));
   });
@@ -457,7 +435,7 @@ describe("audit: entry point and routing", () => {
     const env = makeEnv();
     await seedChat(env, 556, { role: "маньяк", spend: 1.23, spendCount: 5, config: { rag: true }, _dailyUptoId: 42 });
     const realDB = env.DB;
-    // Break ONLY the state read (SELECT * FROM chats); messages and all writes work.
+
     env.DB = {
       prepare(sql) {
         if (sql.includes("SELECT * FROM chats")) return { bind: () => ({ first: async () => { throw new Error("d1 read down"); } }) };
@@ -467,17 +445,16 @@ describe("audit: entry point and routing", () => {
     };
     FETCH.set("chat", () => sse(["ок"]));
     await handleTelegramMessage(makeMsg({ chatType: "private", chatId: 556, text: "привет" }), env);
-    env.DB = realDB; // restore the working DB for the assertions
+    env.DB = realDB;
 
     const row = await dbChat(env, 556);
-    assert.equal(row.role, "маньяк");             // role NOT overwritten with the default (null)
-    assert.equal(Number(row.spend), 1.23);        // spend NOT zeroed
-    assert.equal(Number(row.daily_upto_id), 42);  // summary boundary intact
+    assert.equal(row.role, "маньяк");
+    assert.equal(Number(row.spend), 1.23);
+    assert.equal(Number(row.daily_upto_id), 42);
     const hist = await dbHistory(env, 556);
-    assert.ok(hist.some(h => h.content === "привет")); // the incoming message is still saved (write-through)
+    assert.ok(hist.some(h => h.content === "привет"));
   });
 });
-
 
 describe("audit: admin helpers", () => {
   test("admin chat without an id → hint", async () => {

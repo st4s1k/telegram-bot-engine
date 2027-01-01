@@ -1,15 +1,3 @@
-/* ================= TRACE (observability: every stage of every request, in D1) ================= */
-// One row per STAGE EVENT in `trace_events` (migration 0003). Every incoming Telegram update gets a trace id
-// (`u<update_id>`), every cron job per chat gets one (`cron-<date>-<chat>`), and each stage on the way
-// appends an event to it: webhook → dedup → route → recall → llm (one per model call, with the prompt, the
-// last user message, the memory block and the response) → command → send; errors and cron steps too. So a
-// «bot answered nonsense / didn't answer» is reconstructed after the fact from `/admin trace <chat>` →
-// `/admin trace <traceId>` → `/admin event <id>`, and `/admin trace` gives 24 h metrics per LLM kind.
-//
-// Write-through (each event is inserted as it happens, best-effort): a request killed mid-way — the
-// interesting case — still leaves the stages it reached. Bounded by TIME only: the daily cron purges rows
-// older than TRACE_DAYS. Env TRACE_LOG=false turns the journal off. Detail JSON is capped per event.
-
 import { TRACE_DETAIL_CAP, TRACE_SYSTEM_CAP, TRACE_TEXT_CAP, TRACE_RESPONSE_CAP } from "./constants";
 import { newReqId } from "./utils";
 import type { Ctx, Env, LLMMessage } from "./types";
@@ -37,7 +25,6 @@ export function startTrace(id?: string): Trace {
 
 const traceEnabled = (env: Env): boolean => !!env.DB && String(env.TRACE_LOG ?? "").toLowerCase() !== "false";
 
-// Append one event. `trace` undefined → a one-off trace (an error with no request context).
 export async function traceRaw(env: Env, chatId: number | string, trace: Trace | undefined, stage: string, o: TraceOpts = {}): Promise<void> {
   if (!traceEnabled(env)) return;
   const tr = trace || startTrace();
@@ -59,27 +46,21 @@ export async function traceRaw(env: Env, chatId: number | string, trace: Trace |
   }
 }
 
-// The usual form: the ctx carries the trace (created on first use) and the chat.
 export async function traceEvent(ctx: Ctx, stage: string, o: TraceOpts = {}): Promise<void> {
   if (!ctx.env || !traceEnabled(ctx.env)) return;
   if (!ctx._trace) ctx._trace = startTrace();
   await traceRaw(ctx.env, ctx.chatId, ctx._trace, stage, o);
 }
 
-/* ---------- the LLM event ---------- */
-
 export interface LLMTraceInput {
   rid: string; kind: string; model: string; outcome: string; elapsedMs: number;
   cost?: number; finish?: string; messages: LLMMessage[]; response: string;
-  /** what the call asked for: the `reasoning` object sent, max_tokens, and `wanted` when the model made it differ */
+
   request?: Record<string, unknown>;
 }
 
-// Message content may be a string or (vision) an array of parts — flatten to text for the journal.
 const contentText = (c: unknown): string => typeof c === "string" ? c : JSON.stringify(c ?? "");
 
-// One event per OpenRouter call: what was sent (system prompt, last user message, the recalled memory block
-// of a reply — recallMemories leaves it on ctx._recall) and what came back. Written by callOpenRouter.
 export async function traceLLM(ctx: Ctx, r: LLMTraceInput): Promise<void> {
   const system = r.messages.find(m => m.role === "system");
   let lastUser: LLMMessage | undefined;
@@ -99,16 +80,12 @@ export async function traceLLM(ctx: Ctx, r: LLMTraceInput): Promise<void> {
   });
 }
 
-/* ---------- reading ---------- */
-
-// The newest traces of a chat: their events grouped by trace id, newest trace first. `n` traces; each with
-// its events in order. Reads a bounded window of recent events (enough for `n` traces of ~a dozen events).
 export async function listTraces(env: Env, chatId: number | string, n: number): Promise<{ trace: string; events: TraceEventRow[] }[]> {
   const want = Math.max(1, Math.trunc(n));
   const r = await env.DB.prepare(
     "SELECT * FROM trace_events WHERE chat_id=? ORDER BY id DESC LIMIT ?"
   ).bind(String(chatId), want * 24).all();
-  const rows = ((r?.results as any[]) || []).map(rowOf).reverse(); // oldest → newest
+  const rows = ((r?.results as any[]) || []).map(rowOf).reverse();
   const byTrace = new Map<string, TraceEventRow[]>();
   for (const e of rows) { const list = byTrace.get(e.trace) || []; list.push(e); byTrace.set(e.trace, list); }
   return [...byTrace.entries()].map(([trace, events]) => ({ trace, events })).reverse().slice(0, want);
@@ -124,7 +101,6 @@ export async function getTraceEvent(env: Env, id: number): Promise<TraceEventRow
   return r ? rowOf(r) : null;
 }
 
-// Rows older than cutoffMs are dropped (the daily cron). Returns how many went.
 export async function purgeTraces(env: Env, cutoffMs: number): Promise<number> {
   const cnt: any = await env.DB.prepare("SELECT COUNT(*) AS n FROM trace_events WHERE ts < ?").bind(cutoffMs).first();
   const n = Number(cnt?.n) || 0;
@@ -132,7 +108,6 @@ export async function purgeTraces(env: Env, cutoffMs: number): Promise<number> {
   return n;
 }
 
-// LLM metrics since `sinceMs` across all chats, per kind: calls, ok, avg/max latency, cost.
 export async function traceLLMStats(env: Env, sinceMs: number): Promise<TraceStat[]> {
   const r = await env.DB.prepare(
     "SELECT kind, COUNT(*) AS n, SUM(CASE WHEN outcome='ok' THEN 1 ELSE 0 END) AS ok, AVG(elapsed_ms) AS avg_ms, MAX(elapsed_ms) AS max_ms, COALESCE(SUM(cost),0) AS cost FROM trace_events WHERE stage='llm' AND ts >= ? GROUP BY kind ORDER BY n DESC"
@@ -142,7 +117,6 @@ export async function traceLLMStats(env: Env, sinceMs: number): Promise<TraceSta
   }));
 }
 
-// Stage counts since `sinceMs` (how many updates, routes by kind, sends, errors) — the second half of the metrics view.
 export async function traceStageStats(env: Env, sinceMs: number): Promise<{ stage: string; kind: string; n: number }[]> {
   const r = await env.DB.prepare(
     "SELECT stage, COALESCE(kind,'') AS kind, COUNT(*) AS n FROM trace_events WHERE stage<>'llm' AND ts >= ? GROUP BY stage, kind ORDER BY stage, n DESC"

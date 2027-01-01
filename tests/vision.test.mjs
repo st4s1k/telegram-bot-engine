@@ -1,7 +1,7 @@
 import * as H from "./harness.mjs";
 const {
   test, describe, assert, WORKER,
-  // worker.js — functions and constants
+
   toMarkdownV2, sendTelegramMessage, sendAndStore, isFallbackMessage,
   dedupeHistory, collapseConsecutiveDuplicates, trimHistoryByChars, historyChars,
   appendHistory, updateHistoryMessage,
@@ -25,15 +25,10 @@ const {
   handleTelegramMessage, COMMANDS, LLM_COMMANDS, TECH_COMMANDS,
   RANDOM_HANDLERS,
   TELEGRAM_MSG_LIMIT, HISTORY_HARD_CAP_ITEMS, FALLBACK_LLM_ERROR, FALLBACK_NO_CREDITS,
-  // harness
+
   makeEnv, makeMsg, makeKV, makeCtxFor, photoSizes, sse, jsonResp, streamResp,
   stubRandom, restoreRandom, CONSOLE, clearConsole, FETCH, newFetch,
 } = H;
-
-
-/* ====================================================================== */
-/* =====================  VISION / PHOTO  ============================== */
-/* ====================================================================== */
 
 describe("getTelegramPhotoUrl", () => {
   test("high → largest size; returns a direct file-URL", async () => {
@@ -63,7 +58,6 @@ describe("getTelegramPhotoUrl", () => {
   });
 });
 
-
 describe("runVision", () => {
   test("sends image_url + detail, uses the vision model if one is set", async () => {
     const env = makeEnv({ OPENROUTER_VISION_MODEL: "vis/model" });
@@ -80,7 +74,6 @@ describe("runVision", () => {
   });
 });
 
-
 describe("describeCtxPhoto", () => {
   test("cache hit → description without network", async () => {
     const env = makeEnv();
@@ -92,7 +85,7 @@ describe("describeCtxPhoto", () => {
   });
 
   test("vision off and no cache → null", async () => {
-    const ctx = makeCtxFor(makeMsg({ photo: photoSizes("K") }), makeEnv()); // vision off by default
+    const ctx = makeCtxFor(makeMsg({ photo: photoSizes("K") }), makeEnv());
     assert.equal(await describeCtxPhoto(ctx), null);
   });
 
@@ -106,7 +99,6 @@ describe("describeCtxPhoto", () => {
     assert.equal(ctx.chatData.photoCache.K, "рыжий кот");
   });
 });
-
 
 describe("getReplySource", () => {
   test("reply text without a photo", async () => {
@@ -131,12 +123,11 @@ describe("getReplySource", () => {
   });
 });
 
-
 describe("handlePhotoMessage", () => {
   test("vision off → free history note, no network", async () => {
     const env = makeEnv();
     const m = makeMsg({ photo: photoSizes("K"), caption: "смотри" });
-    const ctx = makeCtxFor(m, env); // vision off
+    const ctx = makeCtxFor(m, env);
     await handlePhotoMessage(ctx);
     assert.equal(FETCH.of("/chat/completions").length, 0);
     assert.equal(FETCH.sends().length, 0);
@@ -178,7 +169,6 @@ describe("handlePhotoMessage", () => {
   });
 });
 
-
 describe("audit: photo/vision additional branches", () => {
   test("logIgnoredPhoto: own visual + cached description → note with the description", () => {
     const cd = { ...DEFAULT_CHAT_DATA(), photoCache: { K: "кот" } };
@@ -217,7 +207,7 @@ describe("audit: photo/vision additional branches", () => {
     const before = ctx.chatData.history.length;
     await handlePhotoMessage(ctx);
     assert.equal(FETCH.sends().length, 0);
-    assert.equal(ctx.chatData.history.length, before); // logIgnoredPhoto for a reply — no-op
+    assert.equal(ctx.chatData.history.length, before);
   });
 
   test("sticker without an image (animated without a thumbnail) → reply based on the emoji, no getFile", async () => {
@@ -238,7 +228,7 @@ describe("audit: photo/vision additional branches", () => {
     const ctx = makeCtxFor(m, env, cd);
     FETCH.set("chat", () => sse(["просто ответ без разделителя"]));
     await handlePhotoMessage(ctx);
-    assert.equal(ctx.chatData.photoCache.K, undefined); // desc empty → we don't cache
+    assert.equal(ctx.chatData.photoCache.K, undefined);
     assert.ok(FETCH.sends()[0].body.text.includes("просто ответ"));
   });
 
@@ -255,7 +245,7 @@ describe("audit: photo/vision additional branches", () => {
   test("describeCtxPhoto: empty photo array → null", async () => {
     const cd = { ...DEFAULT_CHAT_DATA(), config: { vision: true } };
     const ctx = makeCtxFor(makeMsg({ text: "x" }), makeEnv(), cd);
-    ctx.photo = []; // force an empty array
+    ctx.photo = [];
     assert.equal(await describeCtxPhoto(ctx), null);
   });
 });

@@ -1,7 +1,7 @@
 import * as H from "./harness.mjs";
 const {
   test, describe, assert, WORKER,
-  // worker.js — functions and constants
+
   toMarkdownV2, sendTelegramMessage, sendAndStore, isFallbackMessage, reportError,
   buildBotCommands, syncBotCommands, botCommandsFingerprint, maybeSyncBotCommands,
   dedupeHistory, collapseConsecutiveDuplicates, trimHistoryByChars, historyChars,
@@ -25,15 +25,10 @@ const {
   handleTelegramMessage, COMMANDS, LLM_COMMANDS, TECH_COMMANDS,
   RANDOM_HANDLERS,
   TELEGRAM_MSG_LIMIT, HISTORY_HARD_CAP_ITEMS, FALLBACK_LLM_ERROR, FALLBACK_NO_CREDITS,
-  // harness
+
   makeEnv, makeMsg, makeKV, makeCtxFor, photoSizes, sse, jsonResp, streamResp,
   stubRandom, restoreRandom, CONSOLE, clearConsole, FETCH, newFetch,
 } = H;
-
-
-/* ====================================================================== */
-/* =====================  TELEGRAM I/O  =============================== */
-/* ====================================================================== */
 
 describe("sendTelegramMessage", () => {
   test("normalizes ** → * and ## → bold; successful MarkdownV2 send", async () => {
@@ -60,10 +55,9 @@ describe("sendTelegramMessage", () => {
     const sends = FETCH.sends();
     assert.equal(sends.length, 2);
     assert.equal(sends[0].body.parse_mode, "MarkdownV2");
-    assert.equal(sends[1].body.parse_mode, undefined); // plain
+    assert.equal(sends[1].body.parse_mode, undefined);
   });
 });
-
 
 describe("sendAndStore", () => {
   test("strips [from:...], collapses newlines, stores the assistant reply", async () => {
@@ -93,12 +87,12 @@ describe("sendAndStore", () => {
 
   test("splitting does not break a surrogate pair (emoji on the boundary → no U+FFFD)", async () => {
     const ctx = makeCtxFor(makeMsg({ message_id: 301 }), makeEnv());
-    const text = "a".repeat(TELEGRAM_MSG_LIMIT - 1) + "😀"; // emoji (2 code units) right on the seam
+    const text = "a".repeat(TELEGRAM_MSG_LIMIT - 1) + "😀";
     await sendAndStore(ctx, text);
     const sends = FETCH.sends();
     assert.equal(sends.length, 2);
-    assert.ok(!sends.some(s => s.body.text.includes("�"))); // not a single "broken" surrogate half
-    assert.equal(sends.map(s => s.body.text).join(""), text);    // joined chunks = original text
+    assert.ok(!sends.some(s => s.body.text.includes("�")));
+    assert.equal(sends.map(s => s.body.text).join(""), text);
   });
 
   test("splitting prefers a line break, so a [time](link) on a long line is never cut in half", async () => {
@@ -129,16 +123,16 @@ describe("sendAndStore", () => {
   test("a fallback gets a tappable /retry hint appended to the sent text (but not to history)", async () => {
     const ctx = makeCtxFor(makeMsg(), makeEnv());
     await sendAndStore(ctx, FALLBACK_LLM_ERROR);
-    assert.ok(FETCH.sends()[0].body.text.includes("/retry")); // hint appended for one-tap re-run
-    assert.equal(ctx.chatData.history.length, 0);              // still nothing stored
+    assert.ok(FETCH.sends()[0].body.text.includes("/retry"));
+    assert.equal(ctx.chatData.history.length, 0);
   });
 
   test("a failed send is NOT stored in history (no phantom turn)", async () => {
     const ctx = makeCtxFor(makeMsg(), makeEnv());
     FETCH.set("send", () => H.jsonResp({ ok: false, description: "bot was blocked by the user" }));
     const res = await sendAndStore(ctx, "привет");
-    assert.ok(!res?.result?.message_id);          // both send attempts reported failure
-    assert.equal(ctx.chatData.history.length, 0); // a reply the user never got isn't recorded
+    assert.ok(!res?.result?.message_id);
+    assert.equal(ctx.chatData.history.length, 0);
   });
 });
 
@@ -150,7 +144,7 @@ describe("reportError", () => {
     assert.equal(sends.length, 1);
     assert.equal(sends[0].body.chat_id, 999);
     assert.ok(sends[0].body.text.includes("flushChatData"));
-    assert.ok(await env._kv.get("errnotify:flushChatData")); // throttle is set
+    assert.ok(await env._kv.get("errnotify:flushChatData"));
   });
 
   test("CSV list: alert to every chat_id (incl. a group with a negative id)", async () => {
@@ -184,10 +178,9 @@ describe("reportError", () => {
     const env = makeEnv({ ADMIN_CHAT_IDS: "999" });
     env.KV = { get: async () => { throw new Error("kv down"); }, put: async () => {} };
     await reportError(env, "flushChatData", new Error("d1 down"), { critical: true });
-    assert.equal(FETCH.sends().filter(s => s.body.chat_id === 999).length, 1); // not suppressed by the KV outage
+    assert.equal(FETCH.sends().filter(s => s.body.chat_id === 999).length, 1);
   });
 });
-
 
 describe("native command menu (setMyCommands)", () => {
   test("buildBotCommands: engine commands with menuDesc, /admin excluded, no leading slash", () => {
@@ -195,29 +188,29 @@ describe("native command menu (setMyCommands)", () => {
     const names = cmds.map(c => c.command);
     assert.ok(names.includes("help"));
     assert.ok(names.includes("config"));
-    assert.ok(!names.includes("admin"));            // hidden — no menuDesc
-    assert.ok(cmds.every(c => /^[a-z0-9_]{1,32}$/.test(c.command))); // Telegram-valid
+    assert.ok(!names.includes("admin"));
+    assert.ok(cmds.every(c => /^[a-z0-9_]{1,32}$/.test(c.command)));
     assert.ok(cmds.every(c => c.description.length > 0 && c.description.length <= 256));
   });
 
   test("buildBotCommands: descriptions are localized per the passed lang", () => {
     const en = buildBotCommands("en").find(c => c.command === "help");
     const ru = buildBotCommands("ru").find(c => c.command === "help");
-    assert.notEqual(en.description, ru.description); // menu_help differs en vs ru
+    assert.notEqual(en.description, ru.description);
   });
 
   test("syncBotCommands: sets default + private + group scopes, each per locale; counts successes", async () => {
     const env = makeEnv();
     const ok = await syncBotCommands(env);
     const calls = FETCH.of("/setMyCommands");
-    // explicit scopes so the menu shows even if a scope was emptied in BotFather
-    assert.ok(calls.some(c => c.body.scope === undefined));                       // default scope
-    assert.ok(calls.some(c => c.body.scope?.type === "all_private_chats"));       // DMs
-    assert.ok(calls.some(c => c.body.scope?.type === "all_group_chats"));         // groups
-    // localized per discovered 2-letter locale
+
+    assert.ok(calls.some(c => c.body.scope === undefined));
+    assert.ok(calls.some(c => c.body.scope?.type === "all_private_chats"));
+    assert.ok(calls.some(c => c.body.scope?.type === "all_group_chats"));
+
     assert.ok(calls.some(c => c.body.language_code === undefined));
     assert.ok(calls.some(c => c.body.language_code === "ru"));
-    assert.equal(ok, calls.length); // all mocked calls succeed
+    assert.equal(ok, calls.length);
   });
 
   test("syncBotCommands: no token → no calls", async () => {
@@ -237,7 +230,7 @@ describe("native command menu (setMyCommands)", () => {
     await maybeSyncBotCommands(env);
     const after1 = FETCH.of("/setMyCommands").length;
     assert.ok(after1 > 0);
-    await maybeSyncBotCommands(env); // same fingerprint → flag set → no-op
+    await maybeSyncBotCommands(env);
     assert.equal(FETCH.of("/setMyCommands").length, after1);
   });
 
@@ -248,5 +241,3 @@ describe("native command menu (setMyCommands)", () => {
     assert.ok(FETCH.of("/setMyCommands").length > 0);
   });
 });
-
-

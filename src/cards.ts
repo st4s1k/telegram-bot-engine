@@ -1,15 +1,3 @@
-/* ================= CARDS ================= */
-// The chat's settings as cards with buttons: one message per topic that shows the state and changes it in one
-// tap — /info (the hub), /config (sections), /model (models + reasoning), /memory, /rp. A tap arrives as a
-// callback_query (flow.handleCallbackQuery → handleCardCallback) and the SAME message is edited in place, with a
-// short toast — nothing new lands in a group. Every card but the hub ends with «🏠 Menu» (→ the hub) and
-// «✖️ Close» (deletes the card). callback_data (≤ 64 bytes) = `<card>:<action>…`:
-//   in:…  the hub          cf:…  settings       rz:…  models + reasoning (+ the «Break» joke)
-//   mm:…  memory           rp:…  role           x     close
-// Changes go through the same paths as the text commands (setConfigParam, setRole, …), are gated by mayChange
-// (the per-chat `settings_admins_only`) and leave a "last change" line (noteChange) on the cards.
-// Layer: above config/llm/storage/telegram, below commands (which answer /info, /config, … with these cards).
-
 import { REASONING_EFFORTS, BREAK_MAX_LEVEL, BREAK_DURATION_MS, MEMORY_CARD_PAGE, CHAT_ADMIN_TTL_MS } from "./constants";
 import { t, tList } from "./i18n";
 import { pickOne, brokenLevel, isAdminUser, historyChars, tzStamp } from "./utils";
@@ -25,24 +13,19 @@ import { getPersonaStateDefaults } from "./persona/registry";
 import type { BotConfig, Ctx, TgReplyMarkup } from "./types";
 
 export interface Card { text: string; markup: TgReplyMarkup }
-// What a tap does: a toast, and either the card to edit the message into or `close` (delete the message).
+
 export interface CardTap { toast: string; card?: Card; close?: boolean }
 
 type Btn = { text: string; callback_data: string };
 const btn = (text: string, data: string): Btn => ({ text, callback_data: data });
 const chunk = <T>(a: T[], n: number): T[][] => { const out: T[][] = []; for (let i = 0; i < a.length; i += n) out.push(a.slice(i, i + n)); return out; };
-// The chat's config as it is NOW (ctx.cfg was merged before a change made in this same request).
+
 const freshCfg = (ctx: Ctx): BotConfig => mergeConfig(getGlobalConfig(ctx.env), ctx.chatData.config);
 const navRow = (lang: string): Btn[] => [btn(t(lang, "card_menu"), "in:home"), btn(t(lang, "card_close"), "x")];
-// Blocks of a card's text, empty ones dropped, the "last change" line at the bottom.
+
 const cardText = (ctx: Ctx, blocks: string[]): string => [...blocks, lastChangeLine(ctx)].filter(Boolean).join("\n\n");
 const plain = (s: string): string => s.replace(/[`*_]/g, "");
 
-/* ---------- who may change things ---------- */
-
-// With `settings_admins_only` on, in a group only the chat's Telegram admins (and the bot's own admins) may
-// change settings — buttons and text commands alike; everyone may still look. Private chats are always free.
-// A member's status is asked once per CHAT_ADMIN_TTL_MS.
 const adminMemo = new Map<string, { until: number; ok: boolean }>();
 export function _resetAdminMemo(): void { adminMemo.clear(); }
 
@@ -60,8 +43,6 @@ export async function mayChange(ctx: Ctx): Promise<boolean> {
   return ok;
 }
 const locked = (ctx: Ctx): CardTap => ({ toast: plain(t(freshCfg(ctx).lang, "cfg_locked")) });
-
-/* ---------- the hub (/info) ---------- */
 
 export function buildHubCard(ctx: Ctx, note = ""): Card {
   const lang = freshCfg(ctx).lang;
@@ -88,9 +69,6 @@ async function handleHubTap(ctx: Ctx, data: string): Promise<CardTap> {
   return { toast: "", card: buildHubCard(ctx) };
 }
 
-/* ---------- settings (/config) ---------- */
-
-// Keys the /model card owns (it knows what each model can do) — the settings card links there instead.
 const MODEL_CARD_KEYS = new Set(["model", "vision_model", "summary_model", "reasoning", "reasoning_effort", "summary_reasoning", "summary_reasoning_effort"]);
 const groupNames = (): string[] => Object.keys(CONFIG_GROUPS);
 const groupKeys = (g: string): string[] => (CONFIG_GROUPS[g] || []).filter(k => CONFIG_SCHEMA[k] && !MODEL_CARD_KEYS.has(k));
@@ -110,7 +88,6 @@ export function buildConfigHome(ctx: Ctx, note = ""): Card {
   };
 }
 
-// One section: a line per key (✏️ = set in this chat), switches as ✅/⬜ buttons, values as a label row + choices.
 export function buildConfigGroup(ctx: Ctx, gi: number, note = ""): Card {
   const cfg = freshCfg(ctx);
   const lang = cfg.lang;
@@ -125,7 +102,7 @@ export function buildConfigGroup(ctx: Ctx, gi: number, note = ""): Card {
     lines.push(`• ${cfgLabel(lang, k)} — *${formatCfgValue(lang, k, val)}*${ctx.chatData.config?.[k] !== undefined ? " ✏️" : ""}`);
     if (meta.type === "bool") { toggles.push(btn(`${val ? "✅" : "⬜"} ${cfgLabel(lang, k)}`, `cf:t:${k}`)); continue; }
     const choices = cfgChoices(k, val);
-    if (!choices.length) continue; // a free value — typed only
+    if (!choices.length) continue;
     valueRows.push([btn(cfgLabel(lang, k) + ":", `cf:i:${k}`)]);
     const marked = choices.map((v, i) => btn((v === val || (v === "" && !val) ? "✅ " : "") + formatCfgValue(lang, k, v), `cf:v:${k}:${i}`));
     valueRows.push(...chunk(marked, meta.type === "string" ? 3 : 6));
@@ -143,7 +120,7 @@ async function handleConfigTap(ctx: Ctx, data: string): Promise<CardTap> {
   const lang = freshCfg(ctx).lang;
   const [, act, a1, a2] = data.split(":");
   if (act === "g") return { toast: "", card: buildConfigGroup(ctx, Number(a1)) };
-  if (act === "i") return { toast: plain(t(lang, CONFIG_SCHEMA[a1]?.desc || a1)) }; // a label row: what the key does
+  if (act === "i") return { toast: plain(t(lang, CONFIG_SCHEMA[a1]?.desc || a1)) };
   const backTo = (key: string): Card => {
     const gi = groupNames().findIndex(g => (CONFIG_GROUPS[g] || []).includes(key));
     return gi >= 0 ? buildConfigGroup(ctx, gi) : buildConfigHome(ctx);
@@ -164,7 +141,7 @@ async function handleConfigTap(ctx: Ctx, data: string): Promise<CardTap> {
     if (act === "t") raw = cur ? "off" : "on";
     else {
       const v = cfgChoices(key, cur)[Number(a2)];
-      if (v === undefined) return { toast: "", card: backTo(key) }; // a stale card — just redraw it
+      if (v === undefined) return { toast: "", card: backTo(key) };
       raw = v === "" ? "auto" : String(v);
     }
     const res = setConfigParam(ctx, key, raw);
@@ -173,10 +150,6 @@ async function handleConfigTap(ctx: Ctx, data: string): Promise<CardTap> {
   return { toast: "", card: buildConfigHome(ctx) };
 }
 
-/* ---------- models + reasoning (/model) ---------- */
-// Two reasoning roles, each with its own switch + level: the chat model (replies, photos, pack commands) and the
-// summary model (/summary, the daily digest, fact curation). `rz:<c|s>:<choice>`, `rz:x` = a row's label. The card
-// reads what each model can do (getReasoningMeta), so after a tap or a model switch it is accurate.
 type ReasoningRole = "chat" | "summary";
 const ROLE_KEYS: Record<ReasoningRole, { on: string; eff: string; code: string }> = {
   chat: { on: "reasoning", eff: "reasoning_effort", code: "c" },
@@ -184,7 +157,6 @@ const ROLE_KEYS: Record<ReasoningRole, { on: string; eff: string; code: string }
 };
 const roleModel = (cfg: BotConfig, role: ReasoningRole): string => role === "summary" ? (cfg.summaryModel || cfg.openrouterModel) : cfg.openrouterModel;
 
-// "🤔 Reasoning: on · level medium" + what the model can do + what actually goes out when it differs.
 function roleReasoningText(lang: string, cfg: BotConfig, role: ReasoningRole, meta: ReasoningMeta | null): string {
   const k = ROLE_KEYS[role];
   const on = !!cfg[k.on], want = String(cfg[k.eff] || "");
@@ -199,8 +171,6 @@ function roleReasoningText(lang: string, cfg: BotConfig, role: ReasoningRole, me
   return lines.join("\n");
 }
 
-// A label row + a row of choices: off (when the model allows it), the model's own levels (a generic set when
-// unknown), auto. ✅ marks what actually goes out.
 function roleKeyboard(lang: string, cfg: BotConfig, role: ReasoningRole, meta: ReasoningMeta | null): Btn[][] {
   const k = ROLE_KEYS[role];
   const on = !!cfg[k.on], want = String(cfg[k.eff] || "");
@@ -251,7 +221,6 @@ export async function buildModelCard(ctx: Ctx, note = ""): Promise<Card> {
   };
 }
 
-// The joke row: «Break» when whole; «Break harder» (until the max) + «Fix» while broken.
 function breakRow(lang: string, level: number): Btn[] {
   if (!level) return [btn(t(lang, "model_kb_break"), "rz:break")];
   return [
@@ -261,8 +230,6 @@ function breakRow(lang: string, level: number): Btn[] {
 }
 const brokenMinutesLeft = (ctx: Ctx): number => Math.max(1, Math.ceil(((Number(ctx.chatData.config?.broken_until) || 0) - Date.now()) / 60_000));
 
-// Set a role's reasoning from a button or `/model [summary] reasoning <v>` (on|off|auto|<level>). A level the
-// model doesn't have, or `off` on a model that can't stop thinking, is refused with what it CAN do.
 export async function applyReasoningChoice(ctx: Ctx, role: ReasoningRole, v: string): Promise<{ ok: boolean; note: string }> {
   const cfg = freshCfg(ctx);
   const lang = cfg.lang;
@@ -291,11 +258,7 @@ async function handleModelTap(ctx: Ctx, data: string): Promise<CardTap> {
   if (data === "rz:home") return { toast: "", card: await buildModelCard(ctx) };
   if (data === "rz:x") return { toast: t(lang, "model_kb_pick") };
   if (!(await mayChange(ctx))) return locked(ctx);
-  // The joke button, for real: each «Break» raises the chat's break level (1..BREAK_MAX_LEVEL) for
-  // BREAK_DURATION_MS — while broken the bot's replies come out glitched (the prompt line + glitchText in
-  // sendAndStore) — and the card turns into a fake crash screen. «Fix» (or the timeout) mends it. State =
-  // reserved non-schema config keys (break_count / broken_level / broken_until, like `aliases`); the lines are
-  // i18n lists, so a pack re-voices them.
+
   if (data === "rz:break") {
     const now = Date.now();
     const n = (Number(ctx.chatData.config?.break_count) || 0) + 1;
@@ -321,13 +284,9 @@ async function handleModelTap(ctx: Ctx, data: string): Promise<CardTap> {
   return { toast: plain(r.note), card: await buildModelCard(ctx) };
 }
 
-/* ---------- memory (/memory) ---------- */
-
-// The slices `/memory forget <target>` and the card's «Forget…» wipe (aliases → the canonical target).
 export const FORGET_TARGETS = ["history", "memory", "role", "state", "cache", "spend", "all"];
 const FORGET_ALIASES: Record<string, string> = { facts: "memory", mood: "state", photos: "cache" };
 
-// Wipe a slice of the chat (or `all`). Returns the reply text, or null for an unknown target.
 export async function forgetChat(ctx: Ctx, target: string): Promise<string | null> {
   const lang = freshCfg(ctx).lang;
   const tg = FORGET_ALIASES[target] || target;
@@ -335,21 +294,21 @@ export async function forgetChat(ctx: Ctx, target: string): Promise<string | nul
   const hit = (k: string): boolean => tg === "all" || tg === k;
   if (hit("history")) {
     ctx.chatData._summary = "";
-    ctx.chatData._dailyUptoId = 0; // reset the summary boundaries (the id autoincrement is not reused)
+    ctx.chatData._dailyUptoId = 0;
     ctx.chatData._cmdUptoId = 0;
     ctx.chatData._cmdDay = "";
-    ctx.chatData._memUptoId = 0;   // history gone → re-curate facts from scratch
-    await clearChatHistory(ctx);   // history=[] + _dirty + DELETE rows from D1
+    ctx.chatData._memUptoId = 0;
+    await clearChatHistory(ctx);
   }
   if (hit("memory")) {
     ctx.chatData._memUptoId = 0;
-    await clearMemories(ctx);      // facts + their vectors mem:<chatId>
+    await clearMemories(ctx);
   }
   if (hit("role")) ctx.chatData.role = null;
   if (hit("state")) ctx.chatData.personaState = getPersonaStateDefaults();
   if (hit("cache")) ctx.chatData.photoCache = {};
   if (hit("spend")) { ctx.chatData.spend = 0; ctx.chatData.spendCount = 0; }
-  ctx.chatData._dirty = true;      // persist the chats-row resets (clear* set it only for history/facts)
+  ctx.chatData._dirty = true;
   noteChange(ctx, t(lang, "note_forgot", t(lang, "mem_kb_forget_" + tg)));
   return t(lang, tg === "all" ? "mem_forgotten" : "mem_forget_" + tg);
 }
@@ -371,7 +330,6 @@ export async function buildMemoryHome(ctx: Ctx, note = ""): Promise<Card> {
   };
 }
 
-// A page of facts (newest last, numbered as in `/memory list`), with a 🗑 per fact and ◀ ▶ paging.
 async function buildMemoryList(ctx: Ctx, page: number, note = ""): Promise<Card> {
   const cfg = freshCfg(ctx);
   const lang = cfg.lang;
@@ -412,7 +370,7 @@ async function handleMemoryTap(ctx: Ctx, data: string): Promise<CardTap> {
   if (act === "l") return { toast: "", card: await buildMemoryList(ctx, Number(a1) || 0) };
   if (act === "f" && !a1) return { toast: "", card: buildForgetMenu(ctx) };
   if (act === "f") {
-    // A destructive step always asks once more.
+
     return { toast: "", card: {
       text: cardText(ctx, [t(lang, "mem_card_forget_q", t(lang, "mem_kb_forget_" + a1))]),
       markup: { inline_keyboard: [[btn(t(lang, "mem_kb_yes_forget"), `mm:fy:${a1}`), btn(t(lang, "mem_kb_cancel"), "mm:f")]] },
@@ -439,9 +397,6 @@ async function handleMemoryTap(ctx: Ctx, data: string): Promise<CardTap> {
   return { toast: "", card: await buildMemoryHome(ctx) };
 }
 
-/* ---------- role (/rp) ---------- */
-
-// Ready roles: the i18n list `rp_presets` of "Label|role text" lines — a pack re-voices them.
 const rolePresets = (lang: string): { label: string; text: string }[] =>
   tList(lang, "rp_presets").map(s => { const i = s.indexOf("|"); return i > 0 ? { label: s.slice(0, i).trim(), text: s.slice(i + 1).trim() } : null; })
     .filter((x): x is { label: string; text: string } => !!x);
@@ -477,8 +432,6 @@ async function handleRoleTap(ctx: Ctx, data: string): Promise<CardTap> {
   }
   return { toast: "", card: buildRoleCard(ctx) };
 }
-
-/* ---------- the router ---------- */
 
 export async function handleCardCallback(ctx: Ctx, data: string): Promise<CardTap> {
   if (data === "x") return { toast: "", close: true };

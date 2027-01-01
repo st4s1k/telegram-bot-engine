@@ -1,6 +1,3 @@
-// Long-term memory = CURATED FACTS: appendHistory no longer embeds messages; facts come
-// via addMemory (/memory add) and runMemoryCuration (on the bot's reply); recall — from the mem: namespace.
-// env.AI / env.VECTORIZE mocks — from the harness (makeAI/makeVectorize/seedMemories).
 import {
   test, describe, assert,
   makeEnv, makeCtxFor, makeMsg, seedChat, seedMemories, dbMemories, dbHistory,
@@ -10,8 +7,6 @@ import {
   memVectorId, memNamespace, COMMANDS, parseCommandAndArg, stripBotAddressing, getGlobalConfig,
 } from "./harness.mjs";
 
-// Run /memory through REAL parsing (parseCommandAndArg → stripBotMentions), not directly —
-// to catch bugs like collapsing newlines in bulk-add.
 const runMemory = async (ctx, text) => COMMANDS.memory(ctx, parseCommandAndArg(text, ctx.cfg));
 
 const ragEnv = () => makeEnv({ ENABLE_RAG: "true" });
@@ -41,14 +36,14 @@ describe("Memory · writing facts (not messages)", () => {
   });
 
   test("/memory add with rag OFF: fact saved/embedded + warning on how to enable", async () => {
-    const env = makeEnv(); // RAG off (cfg.rag=false)
+    const env = makeEnv();
     const ctx = makeCtxFor(makeMsg({ chatId: 77, text: "/memory add важный факт" }), env);
     const reply = await COMMANDS.memory(ctx, { argText: "add важный факт" });
     assert.match(reply, /Запомнил/);
-    assert.match(reply, /заметк/i);                  // neutral hint (works like notes)
-    assert.match(reply, /config rag on/);            // how to enable recall
-    assert.equal((await dbMemories(env, 77)).length, 1); // fact recorded anyway
-    assert.equal(env._vec.store.size, 1);            // and embedded (ready for recall)
+    assert.match(reply, /заметк/i);
+    assert.match(reply, /config rag on/);
+    assert.equal((await dbMemories(env, 77)).length, 1);
+    assert.equal(env._vec.store.size, 1);
   });
 
   test("/memory add with rag ON — no hint about rag", async () => {
@@ -64,12 +59,12 @@ describe("Memory · writing facts (not messages)", () => {
     const ctx = makeCtxFor(makeMsg({ chatId: 92 }), env);
     const id1 = await addMemory(ctx, "факт раз", "manual");
     await addMemory(ctx, "факт два", "manual");
-    const reply = await COMMANDS.memory(ctx, { argText: "del 1" }); // delete the first
+    const reply = await COMMANDS.memory(ctx, { argText: "del 1" });
     assert.match(reply, /Удалил/);
     const rows = await dbMemories(env, 92);
     assert.equal(rows.length, 1);
-    assert.equal(rows[0].text, "факт два");          // the second remains
-    assert.ok(!env._vec.store.has(memVectorId(92, id1))); // the deleted one's vector is wiped too
+    assert.equal(rows[0].text, "факт два");
+    assert.ok(!env._vec.store.has(memVectorId(92, id1)));
   });
 
   test("/memory del with a wrong number → error, deletes nothing", async () => {
@@ -84,7 +79,7 @@ describe("Memory · writing facts (not messages)", () => {
   test("/memory add multi-line → bulk add (via real parsing)", async () => {
     const env = ragEnv();
     const ctx = makeCtxFor(makeMsg({ chatId: 95 }), env);
-    // specifically via parseCommandAndArg: newlines must survive to the handler (stripBotMentions doesn't eat them)
+
     const reply = await runMemory(ctx, "/memory add\nфакт A\nфакт B\nфакт C");
     assert.match(reply, /Добавлено фактов: 3/);
     assert.equal((await dbMemories(env, 95)).length, 3);
@@ -106,7 +101,7 @@ describe("Memory · writing facts (not messages)", () => {
     const mode = parseCommandAndArg("/admin chat 555 /memory add\nфакт один\nфакт два", adminCtx.cfg);
     const reply = await COMMANDS.admin(adminCtx, mode);
     assert.match(reply, /Добавлено фактов: 2/);
-    assert.equal((await dbMemories(env, 555)).length, 2); // facts went to the target chat 555
+    assert.equal((await dbMemories(env, 555)).length, 2);
   });
 
   test("/memory add with no text → hint, save nothing", async () => {
@@ -124,7 +119,7 @@ describe("Memory · writing facts (not messages)", () => {
     await addMemory(ctx, "факт1", "manual");
     await addMemory(ctx, "факт2", "auto");
     const out = await COMMANDS.memory(ctx, { argText: "list" });
-    assert.match(out, /✍️ факт1/); // icon before the text
+    assert.match(out, /✍️ факт1/);
     assert.match(out, /🤖 факт2/);
   });
 
@@ -132,11 +127,11 @@ describe("Memory · writing facts (not messages)", () => {
     const env = ragEnv();
     const ctx = makeCtxFor(makeMsg({ chatId: 50 }), env);
     const id1 = await addMemory(ctx, "любит котов", "manual");
-    const id2 = await addMemory(ctx, "любит котов", "auto"); // same text
+    const id2 = await addMemory(ctx, "любит котов", "auto");
     assert.ok(id1 > 0);
-    assert.equal(id2, 0);                          // duplicate ignored (changes===0)
+    assert.equal(id2, 0);
     assert.equal((await dbMemories(env, 50)).length, 1);
-    assert.equal(env._vec.store.size, 1);          // the second vector is not written
+    assert.equal(env._vec.store.size, 1);
   });
 
   test("/memory add of a duplicate → «уже помню», not «запомнил»", async () => {
@@ -212,7 +207,7 @@ describe("Memory · recall of facts from mem:", () => {
     seedMemories(env, 110, [{ mem_id: 1, text: "УНИКМАРКЕР отпуск в Сочи" }]);
     FETCH.set("chat", () => sse(["ладно"]));
     await handleChatMessage(ctx);
-    const body = FETCH.chatBody(); // the first /chat/completions — that's the reply
+    const body = FETCH.chatBody();
     const sys = body.messages.find(m => m.role === "system").content;
     assert.ok(sys.includes("УНИКМАРКЕР"));
     const nonSys = body.messages.filter(m => m.role !== "system").map(m => JSON.stringify(m.content)).join(" ");
@@ -226,27 +221,27 @@ describe("Memory · recall of facts from mem:", () => {
     seedMemories(env, 111, [{ mem_id: 1, text: "Алёна в отпуске в Полоцке" }]);
     FETCH.set("chat", () => sse(["ок"]));
     await handleChatMessage(ctx);
-    // seedMemories embeds the seeded facts too — take the LAST embed call (the recall query).
+
     const queryEmbed = env._ai.calls.at(-1).inputs.text[0];
-    assert.ok(!queryEmbed.includes("@testbot"));       // the addressing is stripped from the query…
-    assert.ok(queryEmbed.includes("где отпуск Алёны")); // …the question itself is intact
+    assert.ok(!queryEmbed.includes("@testbot"));
+    assert.ok(queryEmbed.includes("где отпуск Алёны"));
   });
 
   test("a bare addressing with a trivial remainder (<4 chars) → no embed, no query", async () => {
     const env = ragEnv();
     const ctx = makeCtxFor(makeMsg({ chatId: 112, chatType: "private", text: "@testbot ну" }), env);
     seedMemories(env, 112, [{ mem_id: 1, text: "факт" }]);
-    const before = env._ai.calls.length; // seeding embeds
+    const before = env._ai.calls.length;
     FETCH.set("chat", () => sse(["ок"]));
     await handleChatMessage(ctx);
-    assert.equal(env._ai.calls.length, before); // recall skipped: nothing meaningful left to embed
+    assert.equal(env._ai.calls.length, before);
   });
 
   test("stripBotAddressing: strips @username and persona wake-word tokens, keeps the question", () => {
     const cfg = getGlobalConfig(makeEnv());
     assert.equal(stripBotAddressing("@testbot где отпуск?", cfg), "где отпуск?");
-    assert.equal(stripBotAddressing("привет как дела", cfg), "привет как дела"); // no addressing → unchanged
-    assert.equal(stripBotAddressing("@testbot", cfg), "");                       // nothing but addressing
+    assert.equal(stripBotAddressing("привет как дела", cfg), "привет как дела");
+    assert.equal(stripBotAddressing("@testbot", cfg), "");
   });
 });
 
@@ -259,7 +254,7 @@ describe("Memory · curation on reply", () => {
 
   test("extracts facts from the delta, writes auto + advances _memUptoId", async () => {
     const env = ragEnv();
-    await seedChat(env, 30, { history: h3() }); // id 1,2,3
+    await seedChat(env, 30, { history: h3() });
     const ctx = makeCtxFor(makeMsg({ chatId: 30 }), env, { ...DEFAULT_CHAT_DATA() });
     FETCH.set("chat", () => sse(["живёт в Кишинёве\nлюбит вино"]));
     await runMemoryCuration(ctx);
@@ -279,8 +274,8 @@ describe("Memory · curation on reply", () => {
     const ctx = makeCtxFor(makeMsg({ chatId: 40, chatType: "private", text: "привет" }), env);
     FETCH.set("chat", () => sse(["ответ"]));
     await handleChatMessage(ctx);
-    assert.ok(FETCH.sends().length >= 1);             // the reply went out
-    assert.equal((await dbMemories(env, 40)).length, 0); // but facts are NOT extracted on reply
+    assert.ok(FETCH.sends().length >= 1);
+    assert.equal((await dbMemories(env, 40)).length, 0);
   });
 
   test("extraction happens only from the interlocutor's messages, not from the bot's reply", async () => {
@@ -292,7 +287,7 @@ describe("Memory · curation on reply", () => {
     const ctx = makeCtxFor(makeMsg({ chatId: 41 }), env, { ...DEFAULT_CHAT_DATA() });
     FETCH.set("chat", () => sse(["факт"]));
     await runMemoryCuration(ctx);
-    // all new messages are assistant ones → nothing to extract, we don't call the LLM, but we advance the boundary
+
     assert.equal(FETCH.of("/chat/completions").length, 0);
     assert.equal((await dbMemories(env, 41)).length, 0);
     assert.equal(ctx.chatData._memUptoId, 2);
@@ -300,7 +295,7 @@ describe("Memory · curation on reply", () => {
 
   test("gate: too few new messages → no LLM, no facts", async () => {
     const env = ragEnv();
-    await seedChat(env, 31, { history: [{ role: "user", content: "привет" }] }); // 1 < MEM_CURATION_MIN_NEW
+    await seedChat(env, 31, { history: [{ role: "user", content: "привет" }] });
     const ctx = makeCtxFor(makeMsg({ chatId: 31 }), env, { ...DEFAULT_CHAT_DATA() });
     FETCH.set("chat", () => sse(["факт"]));
     await runMemoryCuration(ctx);
@@ -353,7 +348,7 @@ describe("Memory · /memory forget", () => {
 
     assert.equal((await dbMemories(env, 1)).length, 0);
     assert.ok(!env._vec.store.has(memVectorId(1, idA)));
-    assert.ok(env._vec.store.has(memVectorId(2, idB))); // the other chat is intact
+    assert.ok(env._vec.store.has(memVectorId(2, idB)));
     assert.equal(ctxA.chatData._memUptoId, 0);
   });
 });
@@ -370,7 +365,7 @@ describe("parseExtractedFacts", () => {
   });
   test("caps the number of facts", () => {
     const many = ["a", "b", "c", "d", "e", "f", "g"].join("\n");
-    assert.equal(parseExtractedFacts(many).length, 5); // MEM_MAX_FACTS_PER_RUN
+    assert.equal(parseExtractedFacts(many).length, 5);
   });
   test("doesn't mangle a fact that starts with a number", () => {
     assert.deepEqual(parseExtractedFacts("1990 год рождения"), ["1990 год рождения"]);
@@ -386,10 +381,10 @@ describe("parseExtractedFacts", () => {
     assert.deepEqual(parseExtractedFacts("Вот его зовут Стас"), ["Вот его зовут Стас"]);
   });
   test("refusal markers are locale-aware (lang param)", () => {
-    // Universal English forms filtered regardless of lang:
+
     assert.deepEqual(parseExtractedFacts("No facts.", [], "en"), []);
     assert.deepEqual(parseExtractedFacts("none", [], "en"), []);
-    // RU markers live in the ru locale: filtered under ru, NOT under en (proves locale-specificity).
+
     assert.deepEqual(parseExtractedFacts("ничего не нашёл", [], "ru"), []);
     assert.deepEqual(parseExtractedFacts("ничего полезного", [], "en"), ["ничего полезного"]);
   });
@@ -401,7 +396,7 @@ describe("Memory · /memory reindex (admin only)", () => {
     const ctx = makeCtxFor(makeMsg({ chatId: 400, chatType: "private", username: "admin" }), env);
     const a = await addMemory(ctx, "Лена сделала коррекцию зрения", "auto");
     const b = await addMemory(ctx, "Стас водомут", "manual");
-    // a direct database repair, like the one done after the consolidation incident: the vector is now stale
+
     await env.DB.prepare("UPDATE memories SET text=? WHERE id=?").bind("Лена планирует поставить зубной имплант", a).run();
     const stale = env._vec.store.get(memVectorId(400, a));
     const out = await runMemory(ctx, "/memory reindex");
@@ -411,7 +406,7 @@ describe("Memory · /memory reindex (admin only)", () => {
     assert.equal(fresh.metadata.mem_id, a);
     assert.equal(fresh.namespace, memNamespace(400));
     assert.notEqual(JSON.stringify(fresh.values), JSON.stringify(stale.values));
-    assert.equal(env._vec.store.get(memVectorId(400, b)).metadata.source, "manual"); // source kept
+    assert.equal(env._vec.store.get(memVectorId(400, b)).metadata.source, "manual");
     assert.equal(env._vec.store.size, 2);
   });
 
@@ -423,7 +418,7 @@ describe("Memory · /memory reindex (admin only)", () => {
     const before = env._ai.calls.length;
     const reply = await COMMANDS.admin(adminCtx, parseCommandAndArg("/admin chat 401 /memory reindex", adminCtx.cfg));
     assert.match(reply, /Пере-эмбеддил фактов: 1 из 1/);
-    assert.equal(env._ai.calls.length, before + 1); // one embed call for the batch
+    assert.equal(env._ai.calls.length, before + 1);
   });
 
   test("a non-admin gets the usual status instead; nothing is embedded", async () => {
@@ -448,7 +443,7 @@ describe("Memory · /memory recall <text> (admin diagnostic)", () => {
     assert.ok(out.includes("Запрос: а она решилась на имплант? ⟶ Лена зубной имплант"), out);
     assert.ok(out.includes("Найдено фактов: 1"), out);
     assert.ok(/— \[\d{4}-\d{2}-\d{2}\] Лена планирует поставить зубной имплант/.test(out), out);
-    assert.equal(FETCH.of("/chat/completions").length, 1); // the rewrite only — no reply generated
+    assert.equal(FETCH.of("/chat/completions").length, 1);
   });
   test("a non-admin gets the usual status; rag off says so", async () => {
     const env = ragEnv();

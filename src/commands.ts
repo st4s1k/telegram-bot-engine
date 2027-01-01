@@ -1,7 +1,3 @@
-/* ================= COMMANDS ================= */
-// COMMANDS: type → async (ctx, mode) => string|null (null/empty = stay silent). TECH_COMMANDS —
-// their output is NOT written to history; LLM_COMMANDS — content commands (with "typing", stored).
-
 import { MEM_MAX_FACT_CHARS } from "./constants";
 import { t, tList, LOCALES } from "./i18n";
 import {
@@ -33,15 +29,13 @@ import type { CommandMode, Ctx, TgMessage } from "./types";
 
 type CommandHandler = (ctx: Ctx, mode: CommandMode) => Promise<string | null>;
 
-// Answer with a card (cards.ts): its text is the reply, its buttons ride along (tryCommand sends ctx._replyMarkup).
 const show = (ctx: Ctx, c: Card): string => { ctx._replyMarkup = c.markup; return c.text; };
-// A change refused by `settings_admins_only` (in a group, only the chat's admins may change things) → the reason.
+
 const lockedReply = async (ctx: Ctx): Promise<string | null> => (await mayChange(ctx)) ? null : t(ctx.cfg.lang, "cfg_locked");
 
 const ENGINE_COMMANDS: Record<string, CommandHandler> = {
   help: async (ctx) => buildHelp(ctx.cfg.lang),
 
-  // /start — first-contact onboarding (Telegram auto-sends it on first open). Localized, no LLM call.
   start: async (ctx) => t(ctx.cfg.lang, "help_start"),
 
   config: async (ctx, mode) => {
@@ -50,8 +44,6 @@ const ENGINE_COMMANDS: Record<string, CommandHandler> = {
 
     if (!raw) return show(ctx, buildConfigHome(ctx));
 
-    // Key is the first word, value is the entire remainder (so that string validation sees spaces
-    // and so that values containing separators are not truncated).
     const m = raw.match(/^(\S+)\s*(.*)$/);
     const key = (m ? m[1] : raw).toLowerCase();
     const cmdVal = m ? m[2] : "";
@@ -64,7 +56,6 @@ const ENGINE_COMMANDS: Record<string, CommandHandler> = {
       return show(ctx, buildConfigHome(ctx, t(lang, "cfg_reset_all")));
     }
 
-    // /config preset [name] — apply a mode (a batch of settings). Without a name — list the presets.
     if (key === "preset" || tList(lang, "cmd_preset_aliases").includes(key)) {
       const name = cmdVal.trim().toLowerCase();
       if (!name) return show(ctx, buildConfigHome(ctx));
@@ -79,8 +70,6 @@ const ENGINE_COMMANDS: Record<string, CommandHandler> = {
       return show(ctx, buildConfigHome(ctx, t(lang, "cfg_preset_applied", name, t(lang, preset.desc))));
     }
 
-    // /config <group> (no value) — show just that section, e.g. `/config rag`. A trailing value means
-    // "set this key", so only match a group when no value was given. Keeps `/config rag on` on the set path.
     if (!cmdVal.trim()) {
       const g = findConfigGroup(lang, key);
       if (g) return show(ctx, buildConfigGroup(ctx, configGroupIndex(g)));
@@ -92,36 +81,26 @@ const ENGINE_COMMANDS: Record<string, CommandHandler> = {
 
     const no = await lockedReply(ctx);
     if (no) return no;
-    // Answer with the key's section, the result on top — the new value is right there, with buttons around it.
+
     const res = setConfigParam(ctx, key, cmdVal);
     const gi = Object.keys(CONFIG_GROUPS).findIndex(gn => (CONFIG_GROUPS[gn] || []).includes(key));
     return gi >= 0 ? show(ctx, buildConfigGroup(ctx, gi, res)) : res;
   },
 
-  // /admin — HIDDEN command for admins (env ADMIN_USERNAMES). Subcommand router:
-  //   /admin               — list of subcommands (help)
-  //   /admin chats         — list of all sessions
-  //   /admin stats         — aggregate across all sessions
-  //   /admin chat <id>     — details of a single session
-  //   /admin chat <id> /<command> — run a command in another chat (reply to the admin)
-  //   /admin chat <id> <text>     — preview the bot's reply to that text in that chat (nothing sent/stored)
   admin: async (ctx, mode) => {
     const isPrivate = ctx.msg?.chat?.type === "private";
-    // Admins = ADMIN_USERNAMES (mutable @handle) OR ADMIN_USER_IDS (immutable account id — preferred), AND
-    // only in private chats (don't expose it in groups). Otherwise behave as an ordinary message (no hint).
+
     if (!isPrivate || !isAdminUser(ctx)) {
       return null;
     }
     const lang = ctx.cfg.lang;
-    // The persona state flag for the dumps is produced by the pack itself from its own persona-state (adminFlags) —
-    // the engine does not expose someone else's mechanics; without a pack/hook there simply is no flag.
+
     const personaAdminFlags = getPersona().adminFlags;
     const raw = mode.argText.trim();
-    const m = raw.match(/^(\S+)\s*([\s\S]*)$/); // [\s\S]* — don't lose a multiline argument (bulk /memory add via /admin chat <id> /…)
+    const m = raw.match(/^(\S+)\s*([\s\S]*)$/);
     const sub = (m ? m[1] : "").toLowerCase();
     const subArg = m ? m[2].trim() : "";
 
-    // Subcommand help (for /admin without an argument).
     if (!sub) {
       return t(lang, "adm_help");
     }
@@ -155,8 +134,6 @@ const ENGINE_COMMANDS: Record<string, CommandHandler> = {
       return lines.join("\n");
     }
 
-    // /admin commands — force-refresh the native command menu now (the cron auto-syncs on a change, but
-    // this gives instant feedback right after a deploy). Reports how many setMyCommands calls succeeded.
     if (sub === "commands") {
       const n = await syncBotCommands(ctx.env);
       return t(lang, "adm_commands_synced", n);
@@ -176,11 +153,8 @@ const ENGINE_COMMANDS: Record<string, CommandHandler> = {
       return t(lang, "adm_stats", chats, chats - groups, groups, mm.msgs, mm.chars, Number(c?.reqs) || 0, Number(c?.paused) || 0, Number(c?.with_role) || 0, (Number(c?.spend) || 0).toFixed(4));
     }
 
-    // /admin chat <id>              — session details
-    // /admin chat <id> /<command>   — run the command in that chat (adminRunInChat)
-    // /admin chat <id> <text>       — preview the bot's reply to that text in that chat (adminPreviewInChat)
     if (sub === "chat") {
-      // [\s\S]* — the tail may be multiline (bulk /memory add, a long message)
+
       const cm = subArg.match(/^(\S+)\s*([\s\S]*)$/);
       const chatArg = cm ? cm[1] : "";
       const rest = cm ? cm[2].trim() : "";
@@ -210,9 +184,6 @@ const ENGINE_COMMANDS: Record<string, CommandHandler> = {
       ].join("\n");
     }
 
-    // /admin trace                — 24 h metrics (LLM per kind + stage counts)
-    // /admin trace <chatId> [n]   — the newest n traces of a chat, one line each (stages in order)
-    // /admin trace <traceId>      — one trace in full: every event with its offset, outcome and a detail summary
     if (sub === "trace") {
       const parts = subArg.split(/\s+/).filter(Boolean);
       const tz = ctx.cfg.timezone;
@@ -242,7 +213,6 @@ const ENGINE_COMMANDS: Record<string, CommandHandler> = {
       return lines.join("\n");
     }
 
-    // /admin event <id> — one event in full (an LLM event: system prompt, last user message, memory block, response).
     if (sub === "event") {
       if (!/^\d+$/.test(subArg)) return t(lang, "adm_event_usage");
       const e = await getTraceEvent(ctx.env, Number(subArg));
@@ -263,21 +233,13 @@ const ENGINE_COMMANDS: Record<string, CommandHandler> = {
     return t(lang, "adm_unknown_sub", sub);
   },
 
-  // /memory — manage the chat's memory.
-  //   /memory                       — show status (history/cache/size)
-  //   /memory forget [target]       — wipe a slice (all|history|memory|role|state|cache|spend); bare → usage help
-  //   /memory dedupe                — remove consecutive identical messages
-  //   /memory size_chars <N>        — set the history size in characters (the bot's memory)
   memory: async (ctx, mode) => {
     const lang = ctx.cfg.lang;
     const raw = mode.argText.trim();
     const sub = raw.toLowerCase();
-    // A fact is saved/embedded even when rag is off (ready for recall without a backfill). With rag off
-    // memory works like notes, but the bot does not recall facts in replies — hint about this neutrally.
+
     const ragHint = ctx.cfg.rag ? "" : t(lang, "mem_hint_notes");
 
-    // /memory forget [target] — wipe a chosen slice (or `all`). Bare `forget` → usage help (no wipe),
-    // since the unqualified command used to nuke everything. The forget-word may be localized (mem_sub_forget).
     const fParts = raw.split(/\s+/);
     const fHead = (fParts[0] || "").toLowerCase();
     if (fHead === "forget" || fHead === "clear" || tList(lang, "mem_sub_forget").includes(fHead)) {
@@ -288,10 +250,8 @@ const ENGINE_COMMANDS: Record<string, CommandHandler> = {
       return (await forgetChat(ctx, target)) ?? t(lang, "mem_forget_usage");
     }
 
-    // /memory add <text> — memorize a fact manually (raw, to preserve the text's case).
-    // Also catch a bare `add` (without text) → a hint, rather than falling through to the status panel.
     if (sub === "add" || /^add\s/i.test(raw)) {
-      // One line → one fact; multiple lines → bulk add (one fact per line).
+
       const no = await lockedReply(ctx);
       if (no) return no;
       const body = raw.replace(/^add\s*/i, "");
@@ -308,12 +268,11 @@ const ENGINE_COMMANDS: Record<string, CommandHandler> = {
     if (sub === "list" || tList(lang, "mem_sub_list").includes(sub)) {
       const rows = await listMemories(ctx.env, ctx.chatId);
       if (!rows.length) return t(lang, "mem_list_empty") + ragHint;
-      // Source icon BEFORE the text: ✍️ — added manually, 🤖 — the bot memorized it itself (auto).
+
       const lines = rows.map((m, i) => `${i + 1}. ${m.source === "manual" ? "✍️" : "🤖"} ${m.text}`);
       return [t(lang, "mem_list_header"), ...lines].join("\n") + ragHint;
     }
 
-    // /memory del <N> — delete a single fact by its number from /memory list (1-based).
     const delParts = raw.split(/\s+/);
     const delWords = ["del", "delete", ...tList(lang, "mem_sub_del")];
     if (delParts.length === 2 && delWords.includes(delParts[0].toLowerCase()) && /^\d+$/.test(delParts[1])) {
@@ -330,9 +289,6 @@ const ENGINE_COMMANDS: Record<string, CommandHandler> = {
       return t(lang, "mem_del_ok", n, m.text);
     }
 
-    // /memory reindex — ADMIN ONLY (hidden from help): re-embed every fact of the chat from its D1 row, so the
-    // vectors (embedding + metadata.text) match the store again after a direct database repair. Works through
-    // `/admin chat <id> /memory reindex` (the target ctx keeps the admin's `from`). Non-admins fall through.
     if (sub === "reindex" && isAdminUser(ctx)) {
       const rows = await listMemories(ctx.env, ctx.chatId);
       if (!rows.length) return t(lang, "mem_list_empty");
@@ -340,17 +296,13 @@ const ENGINE_COMMANDS: Record<string, CommandHandler> = {
       return t(lang, "mem_reindex_ok", r.done, r.total);
     }
 
-    // /memory recall <text> — ADMIN ONLY (hidden from help): the recall DIAGNOSTIC — what the reply path would
-    // look up for this text in this chat: the query after the context rewrite (rewriteRecallQuery over the chat's
-    // history) and the dated facts the hybrid search returns, in rank order. Nothing is written. Works through
-    // `/admin chat <id> /memory recall <text>`. Tells apart "the fact was never recalled" from "the model ignored it".
     const rc = raw.match(/^recall\s+([\s\S]+)$/i);
     if (rc && isAdminUser(ctx)) {
       const q = stripBotAddressing(rc[1].trim(), ctx.cfg);
       const query = await rewriteRecallQuery(ctx, q);
       const facts = await ragRetrieveMemories(ctx, query);
       const lines = [t(lang, "mem_recall_head", query === q ? q : q + " ⟶ " + query, facts.length), ...facts.map(f => "— " + f)];
-      if (!ctx.cfg.rag) lines.push(t(lang, "mem_hint_notes")); // recall never runs with rag off — say so instead of a silent 0
+      if (!ctx.cfg.rag) lines.push(t(lang, "mem_hint_notes"));
       return lines.join("\n");
     }
 
@@ -362,30 +314,21 @@ const ENGINE_COMMANDS: Record<string, CommandHandler> = {
       return t(lang, "mem_dedupe_ok", removed);
     }
 
-    // /memory size_chars [N] — show/set the history size (in characters).
     const sizeMatch = raw.match(/^size_chars\s*(.*)$/i);
     if (sizeMatch) {
       const val = sizeMatch[1].trim();
       if (!val) {
         return t(lang, "mem_size_show", ctx.cfg.history_chars);
       }
-      // Use the shared schema validator (history_chars: int 500–100000).
+
       const no = await lockedReply(ctx);
       if (no) return no;
       return setConfigParam(ctx, "history_chars", val);
     }
 
-    // Without an argument (or unknown) — the memory card (status, facts with 🗑, «Forget…»).
     return show(ctx, await buildMemoryHome(ctx));
   },
 
-  // /model — show the models (text/photo/summary) + price + balance.
-  // /model <id> — change the main one. /model reset — reset ALL models (main + vision + summary).
-  // /model vision <id> — model for photos.
-  // /model summary <id> — model for /summary.
-  // (/model vision reset / /model summary reset — reset just that one).
-  // Every form answers with the same card (buildModelCard) — which model does what, how it thinks, what it
-  // can — with level buttons under it; a change shows its result as the card's first line.
   model: async (ctx, mode) => {
     const lang = ctx.cfg.lang;
     const arg = mode.argText.trim();
@@ -395,8 +338,6 @@ const ENGINE_COMMANDS: Record<string, CommandHandler> = {
       return c.text;
     };
 
-    // /model reset (or a localized reset word) — reset ALL models at once: main + vision + summary.
-    // (`/model vision reset` / `… summary reset` still reset just one — they're caught below.)
     if (["reset", ...tList(lang, "cfg_reset_words")].includes(arg.toLowerCase())) {
       const no = await lockedReply(ctx);
       if (no) return no;
@@ -409,8 +350,6 @@ const ENGINE_COMMANDS: Record<string, CommandHandler> = {
       return card(t(lang, "model_reset_all"));
     }
 
-    // /model [summary] reasoning [on|off|auto|<level>] — the text form of the buttons. Checked BEFORE the
-    // submodels below, or `summary reasoning` would be taken for a summary model id.
     const rm = arg.match(/^(summary\s+)?reasoning\b\s*(.*)$/i);
     if (rm) {
       const v = rm[2].trim().toLowerCase();
@@ -420,7 +359,6 @@ const ENGINE_COMMANDS: Record<string, CommandHandler> = {
       return card((await applyReasoningChoice(ctx, rm[1] ? "summary" : "chat", v)).note);
     }
 
-    // /model vision|summary [id|reset] — a separate model for photos / for the summary + memory.
     const sub = arg.match(/^(vision|summary)\b\s*(.*)$/i);
     if (sub) {
       const val = sub[2].trim();
@@ -431,7 +369,7 @@ const ENGINE_COMMANDS: Record<string, CommandHandler> = {
     }
 
     if (!arg) return card();
-    // /model <id> — the chat model.
+
     const no = await lockedReply(ctx);
     if (no) return no;
     return card(setConfigParam(ctx, "model", arg));
@@ -453,7 +391,6 @@ const ENGINE_COMMANDS: Record<string, CommandHandler> = {
     return t(ctx.cfg.lang, "cmd_resume");
   },
 
-  // /rp — the role card (ready roles as buttons); /rp <text> — your own role; /rp off|reset — back to the default voice.
   rp: async (ctx, mode) => {
     const lang = ctx.cfg.lang;
     const arg = mode.argText.trim();
@@ -471,15 +408,10 @@ const ENGINE_COMMANDS: Record<string, CommandHandler> = {
     return show(ctx, buildRoleCard(ctx, t(lang, "rp_accepted", arg)));
   },
 
-  // /info — the hub: the status + buttons to every other card (settings, models, memory, role, pause).
   info: async (ctx) => show(ctx, buildHubCard(ctx)),
 
-  // /summary — incremental "what's new" digest. Command boundary = max(_cmdUptoId, _dailyUptoId)
-  // (hard boundary: no deeper than the last daily summary). _cmdUptoId is reset every day
-  // (by the date from msg.date in the configured timezone) — the first /summary of a new day = "since the last daily summary".
   summary: async (ctx) => {
-    // Curate facts BEFORE the summary (just like the daily cron) — the single principle of "before every summary".
-    // no-op if rag is off. Best-effort inside.
+
     if (queueBound(ctx.env) && !ctx._preview && !ctx._summaryFollowup) {
       await runMemoryCuration(ctx);
       if (ctx.chatData._dirty && !ctx.chatData._loadFailed) {
@@ -499,7 +431,7 @@ const ENGINE_COMMANDS: Record<string, CommandHandler> = {
 
     const today = tzParts((ctx.msg?.date ? ctx.msg.date * 1000 : Date.now()), ctx.cfg.timezone).day;
     if (ctx.chatData._cmdDay !== today) {
-      ctx.chatData._cmdUptoId = 0; // daily reset; the hard boundary below will pull it up to the daily one
+      ctx.chatData._cmdUptoId = 0;
       ctx.chatData._cmdDay = today;
       ctx.chatData._dirty = true;
     }
@@ -510,16 +442,11 @@ const ENGINE_COMMANDS: Record<string, CommandHandler> = {
       ctx.chatData._cmdDay = today;
       ctx.chatData._dirty = true;
     }
-    // On a FRESH digest, ask tryCommand to remember the sent message_id as the "previous summary" pointer
-    // (so the next /summary deep-links back to this one). A cache/refusal (hadNew=false) doesn't move it.
-    // We send via the normal command path (tryCommand) — NOT here — so the /admin preview keeps returning the
-    // text to the admin without ever posting into the target chat (the handler stays send-free).
+
     ctx._trackSummaryMsg = hadNew;
     return text;
   },
 
-  // /lang [code] — switch the UI language, or (no arg) show the current + available ones. The locale set
-  // is DISCOVERED from the i18n folders (LOCALES) — no language is hardcoded. Reply is in the new language.
   lang: async (ctx, mode) => {
     const cur = ctx.cfg.lang;
     const arg = (mode.argText || "").trim().toLowerCase();
@@ -532,9 +459,6 @@ const ENGINE_COMMANDS: Record<string, CommandHandler> = {
     return t(arg, "lang_set", arg);
   },
 
-  // /alias @user Name — set a per-chat display-name alias (username → name). /alias — list them.
-  // /alias del @user — remove one. Stored in chats.config.aliases; the name resolvers merge it OVER the
-  // pack-static usernameAliases, so it also fixes the [from:Name] history tag the model sees.
   alias: async (ctx, mode) => {
     const lang = ctx.cfg.lang;
     const raw = (mode.argText || "").trim();
@@ -559,7 +483,7 @@ const ENGINE_COMMANDS: Record<string, CommandHandler> = {
       save();
       return t(lang, "alias_del_ok", u, name);
     }
-    // set: first token = @username, the rest = the display name.
+
     const u = norm(parts[0]);
     const name = raw.slice(parts[0].length).trim();
     if (!u || !name) return t(lang, "alias_usage");
@@ -568,19 +492,9 @@ const ENGINE_COMMANDS: Record<string, CommandHandler> = {
     return t(lang, "alias_set", u, name);
   },
 
-  // /retry — re-run the user's LAST message (ANY kind: a normal message OR a content command like /anek)
-  // through its NATIVE path, so the reply is generated AND stored exactly as the original would be (chat
-  // reply → stored; technical command reply → not). The real work is done in flow.ts `handleRetry`, which
-  // has the dispatch + the live ctx/history without a module cycle. This stub is never reached:
-  // handleTelegramMessage intercepts mode.type === "retry" before tryCommand. It exists only so /retry is a
-  // real registered command (regex / native menu / help). Its own invocation isn't stored (skipHistory).
   retry: async () => null,
 };
 
-// /leave and its joke aliases — HIDDEN admin commands: the bot says a name-themed goodbye (`leave_bye_<name>`)
-// and leaves the chat it was typed in. Non-admins get silence (like /admin — no hint it exists); a private chat
-// can't be left → a hint. The goodbye is sent directly (not stored); the chat's data stays in D1, so re-adding
-// the bot resumes it. Also works remotely as `/admin chat <id> /eject`.
 export const LEAVE_COMMANDS = ["leave", "eject", "yeet", "ragequit", "adios", "sayonara", "gtfo"];
 const leaveHandler = (name: string): CommandHandler => async (ctx) => {
   if (!isAdminUser(ctx)) return null;
@@ -590,15 +504,9 @@ const leaveHandler = (name: string): CommandHandler => async (ctx) => {
   return (await leaveChat(ctx.cfg.telegramToken, ctx.chatId)) ? null : t(lang, "leave_failed");
 };
 
-// The engine's core commands — self-describing plugins (the SAME RegisteredCommand contract as the persona):
-// name (defaultCmd) + flags (llm/skipHistory) + handler in a single object. Order = priority in the regex
-// (the core names do not overlap by prefix). They are all tech (skipHistory) — service output, not the bot's speech;
-// summary is additionally llm (we show "typing"), but its output is not written to history either.
-// menuDesc → the native command-menu description (i18n key); a command WITHOUT it is hidden from the menu
-// (e.g. /admin). The menu order follows this list (engine), then the pack's commands.
 const ENGINE_COMMAND_PLUGINS: RegisteredCommand[] = [
   { type: "admin",   defaultCmd: "/admin",   skipHistory: true, handler: ENGINE_COMMANDS.admin },
-  ...LEAVE_COMMANDS.map((n): RegisteredCommand => ({ type: n, defaultCmd: "/" + n, skipHistory: true, handler: leaveHandler(n) })), // hidden, admin-only
+  ...LEAVE_COMMANDS.map((n): RegisteredCommand => ({ type: n, defaultCmd: "/" + n, skipHistory: true, handler: leaveHandler(n) })),
   { type: "start",   defaultCmd: "/start",   skipHistory: true, menuDesc: "menu_start",   handler: ENGINE_COMMANDS.start },
   { type: "help",    defaultCmd: "/help",    skipHistory: true, menuDesc: "menu_help",    handler: ENGINE_COMMANDS.help },
   { type: "info",    defaultCmd: "/info",    skipHistory: true, menuDesc: "menu_info",    handler: ENGINE_COMMANDS.info },
@@ -607,28 +515,20 @@ const ENGINE_COMMAND_PLUGINS: RegisteredCommand[] = [
   { type: "memory",  defaultCmd: "/memory",  skipHistory: true, menuDesc: "menu_memory",  handler: ENGINE_COMMANDS.memory },
   { type: "summary", defaultCmd: "/summary", llm: true, skipHistory: true, menuDesc: "menu_summary", handler: ENGINE_COMMANDS.summary },
   { type: "rp",      defaultCmd: "/rp",      skipHistory: true, menuDesc: "menu_rp",      handler: ENGINE_COMMANDS.rp },
-  // /retry shows a "typing" indicator (llm) and is skipHistory so its own invocation isn't logged; the
-  // handler itself sends + stores the regenerated reply, so its return is null (no second send by tryCommand).
+
   { type: "retry",   defaultCmd: "/retry",   llm: true, skipHistory: true, menuDesc: "menu_retry", handler: ENGINE_COMMANDS.retry },
   { type: "lang",    defaultCmd: "/lang",    skipHistory: true, menuDesc: "menu_lang",    handler: ENGINE_COMMANDS.lang },
   { type: "alias",   defaultCmd: "/alias",   skipHistory: true, menuDesc: "menu_alias",   handler: ENGINE_COMMANDS.alias },
   { type: "stop",    defaultCmd: "/stop",    skipHistory: true, menuDesc: "menu_stop",    handler: ENGINE_COMMANDS.stop },
   { type: "resume",  defaultCmd: "/resume",  skipHistory: true, menuDesc: "menu_resume",  handler: ENGINE_COMMANDS.resume },
 ];
-// Register the core in the registry — now the engine and the pack are a single plugin list (getAllCommands).
+
 setEngineCommands(ENGINE_COMMAND_PLUGINS);
 
-// COMMANDS/TECH/LLM are derived from a SINGLE list (core + persona). Adding a command = one object
-// in ENGINE_COMMAND_PLUGINS (core) or in the pack — names/flags are no longer duplicated anywhere else.
-// One trace event on one line: `stage:kind outcome 1.2s` (the list views).
 function traceEventBrief(e: TraceEventRow): string {
   return e.stage + (e.kind ? ":" + e.kind : "") + (e.outcome ? " " + e.outcome : "") + (e.elapsed_ms != null ? " " + (e.elapsed_ms / 1000).toFixed(1) + "s" : "");
 }
 
-/* ---------- admin: acting inside ANOTHER chat ---------- */
-
-// A temporary ctx on top of another chat's data: the TARGET chat's effective config (not the admin's — otherwise
-// model/info/config would show the admin's settings), the admin as `from` (for /rp etc.), message_id 0.
 async function adminTargetCtx(ctx: Ctx, targetId: string, text: string): Promise<Ctx> {
   const targetData = await getChatData(targetId, ctx.env);
   const targetMsg: TgMessage = {
@@ -639,14 +539,10 @@ async function adminTargetCtx(ctx: Ctx, targetId: string, text: string): Promise
   };
   const targetCfg = mergeConfig(getGlobalConfig(ctx.env), targetData.config);
   const tctx = makeCtx(targetMsg, ctx.env, targetCfg, targetData);
-  tctx._trace = ctx._trace; // the admin's request keeps one trace across both chats
+  tctx._trace = ctx._trace;
   return tctx;
 }
 
-// `/admin chat <id> /<command>`: run ANY command in another chat; the reply goes to the
-// ADMIN, not to the target. Content (LLM) commands are a preview: their side effects (history/memory/state) are NOT
-// written to the target chat (flush is skipped + _preview suppresses curation's write-through). Control commands
-// (rp/config/memory/…) persist their effect to the target chat. `admin` itself is rejected (no recursion).
 async function adminRunInChat(ctx: Ctx, targetId: string, cmdLine: string): Promise<string> {
   const lang = ctx.cfg.lang;
   const subMode = parseCommandAndArg(cmdLine, ctx.cfg);
@@ -658,11 +554,6 @@ async function adminRunInChat(ctx: Ctx, targetId: string, cmdLine: string): Prom
   return t(lang, "adm_cmd_result", targetId, subMode.type, out || t(lang, "adm_cmd_noreply"));
 }
 
-// `/admin chat <id> <text>`: a PREVIEW of the bot's regular reply to `text` as if it were said in that chat — the
-// target chat's history, long-term memory (rewrite → hybrid recall → dated facts) and persona/role, exactly the
-// default reply path minus the sending. Nothing goes to the target chat and nothing is stored: `_preview` blocks
-// write-through, the chats row is never flushed (spend counted on the throwaway ctx is dropped). The way to check
-// what the bot knows about a chat without posting there.
 async function adminPreviewInChat(ctx: Ctx, targetId: string, text: string): Promise<string> {
   const lang = ctx.cfg.lang;
   const targetCtx = await adminTargetCtx(ctx, targetId, text);
@@ -676,9 +567,9 @@ async function adminPreviewInChat(ctx: Ctx, targetId: string, text: string): Pro
 export const COMMANDS: Record<string, CommandHandler> = Object.fromEntries(
   getAllCommands().map((c) => [c.type, c.handler]),
 );
-// Commands that call the LLM (slow) — we show "typing" before them.
+
 export const LLM_COMMANDS: Set<string> = new Set(getAllCommands().filter((c) => c.llm).map((c) => c.type));
-// Technical commands: their output is NOT written to history (statuses/config/info/confirmations) — service output, not the bot's speech.
+
 export const TECH_COMMANDS: Set<string> = new Set(getAllCommands().filter((c) => c.skipHistory).map((c) => c.type));
 
 export function isCommand(t: string): boolean {
@@ -691,11 +582,10 @@ export async function tryCommand(mode: CommandMode, ctx: Ctx): Promise<boolean> 
     const cmdT0 = Date.now();
     const out = await COMMANDS[mode.type](ctx, mode);
     await traceEvent(ctx, "command", { kind: mode.type, outcome: out != null && String(out).trim() ? "reply" : "silent", elapsedMs: Date.now() - cmdT0, detail: { argLen: (mode.argText || "").length, replyLen: out ? String(out).length : 0 } });
-    // The handler may return null/empty (e.g. /admin for a non-admin) — then we stay silent.
+
     if (out != null && String(out).trim()) {
       const res = await sendAndStore(ctx, out, { skipHistory: TECH_COMMANDS.has(mode.type), replyMarkup: ctx._replyMarkup });
-      // /summary on a fresh digest: remember the message we just posted as the "previous summary" pointer,
-      // so the next summary can deep-link back to it (the handler set _trackSummaryMsg; see ENGINE_COMMANDS.summary).
+
       if (ctx._trackSummaryMsg && res?.result?.message_id) {
         ctx.chatData._summaryMsgId = res.result.message_id;
         ctx.chatData._dirty = true;

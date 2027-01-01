@@ -6,7 +6,6 @@ const {
   handleTelegramMessage, stubRandom, glitchText, modeSignature, modeLines,
 } = H;
 
-// What OpenRouter says about a model (GET /model/<id> → data.reasoning), as seen live on 2026-12-08.
 const GLM = { mandatory: true, default_enabled: true, supported_efforts: ["max", "high", "low"], default_effort: "max" };
 const DEEPSEEK = { mandatory: false, default_enabled: true, supported_efforts: ["max", "high", "low", "none"], default_effort: "high" };
 const modelCard = (reasoning) => () => jsonResp({ data: { pricing: { prompt: "0.000001", completion: "0.000002" }, architecture: { input_modalities: ["text"] }, reasoning } });
@@ -18,8 +17,8 @@ const execCtx = { waitUntil() {}, passThroughOnException() {} };
 describe("reasoning fitted to the model", () => {
   test("snapEffort: a level the model has stays; otherwise the nearest (tie → the weaker); unknown list → as asked", () => {
     assert.equal(snapEffort("high", meta(GLM)), "high");
-    assert.equal(snapEffort("medium", meta(GLM)), "low");   // low / high are equally near → the weaker
-    assert.equal(snapEffort("xhigh", meta(GLM)), "high");   // high and max equally near → high
+    assert.equal(snapEffort("medium", meta(GLM)), "low");
+    assert.equal(snapEffort("xhigh", meta(GLM)), "high");
     assert.equal(snapEffort("minimal", meta(GLM)), "low");
     assert.equal(snapEffort("medium", null), "medium");
   });
@@ -28,7 +27,7 @@ describe("reasoning fitted to the model", () => {
     assert.deepEqual(planReasoning(meta(GLM), false, "").reasoning, { effort: "low", exclude: true });
     assert.equal(planReasoning(meta(GLM), false, "").forced, true);
     assert.deepEqual(planReasoning(meta(DEEPSEEK), false, "").reasoning, { enabled: false });
-    assert.deepEqual(planReasoning(meta(GLM), true, "").reasoning, { exclude: true }); // auto = the model's default
+    assert.deepEqual(planReasoning(meta(GLM), true, "").reasoning, { exclude: true });
   });
 
   test("a mandatory model with reasoning off: ONE request (no 400 + retry), weakest level; the journal says what went out", async () => {
@@ -66,10 +65,10 @@ describe("/model card + buttons", () => {
     const out = await COMMANDS.model(ctx, { argText: "" });
     assert.match(out, /модель умеет: low · high · max · по умолчанию: max · выключить нельзя/);
     assert.match(out, /уровня medium у модели нет — уходит ближайший: low/);
-    assert.match(out, /выключить у этой модели нельзя — уходит самый слабый уровень: low/); // the summary role is off
+    assert.match(out, /выключить у этой модели нельзя — уходит самый слабый уровень: low/);
     const rows = ctx._replyMarkup.inline_keyboard;
     const chatRow = rows[1].map(b => b.text);
-    assert.deepEqual(chatRow, ["✅ low", "high", "max", "авто (max)"]); // no "off": the model can't
+    assert.deepEqual(chatRow, ["✅ low", "high", "max", "авто (max)"]);
     assert.equal(rows[1][1].callback_data, "rz:c:high");
     assert.equal(rows[3][0].callback_data, "rz:s:low");
   });
@@ -136,7 +135,7 @@ describe("webhook delivers button taps", () => {
     assert.equal(set.length, 1);
     assert.deepEqual(set[0].body, { url: "https://bot.example/", allowed_updates: ["message", "edited_message", "callback_query"], secret_token: "s3", max_connections: 40 });
     await maybeSyncWebhookUpdates(env);
-    assert.equal(FETCH.of("/getWebhookInfo").length, 1); // remembered
+    assert.equal(FETCH.of("/getWebhookInfo").length, 1);
   });
   test("Telegram's default subscription (no list) already includes taps → nothing is changed", async () => {
     FETCH.set("getWebhookInfo", () => jsonResp({ ok: true, result: { url: "https://bot.example/" } }));
@@ -166,7 +165,7 @@ describe("a reply said in another mode is hidden from the model", () => {
   });
   test("no mode lines (no pack state, not broken) → no mode: nothing is tagged, nothing is hidden", () => {
     const ctx = makeCtxFor(makeMsg(), makeEnv());
-    assert.equal(modeSignature(ctx) === "", modeLines(ctx).length === 0); // a pack may always carry a state line
+    assert.equal(modeSignature(ctx) === "", modeLines(ctx).length === 0);
     const whole = makeCtxFor(makeMsg(), makeEnv(), { ...DEFAULT_CHAT_DATA(), personaState: {} });
     assert.equal(modeSignature(whole) === "", modeLines(whole).length === 0);
   });
@@ -182,7 +181,7 @@ describe("the joke button: «Сломать» really breaks the bot", () => {
     const ctx = makeCtxFor(makeMsg(), makeEnv());
     await COMMANDS.model(ctx, { argText: "" });
     assert.deepEqual(ctx._replyMarkup.inline_keyboard.at(-2), [{ text: "🔨 Сломать", callback_data: "rz:break" }]);
-    assert.deepEqual(ctx._replyMarkup.inline_keyboard.at(-1).map(b => b.callback_data), ["in:home", "x"]); // 🏠 Menu · ✖️ Close
+    assert.deepEqual(ctx._replyMarkup.inline_keyboard.at(-1).map(b => b.callback_data), ["in:home", "x"]);
 
     await tap(900, "rz:break");
     await tap(901, "rz:break");
@@ -196,7 +195,7 @@ describe("the joke button: «Сломать» really breaks the bot", () => {
     assert.deepEqual(screen.reply_markup.inline_keyboard[0].map(b => b.callback_data), ["rz:break", "rz:fix"]);
 
     await tap(902, "rz:break");
-    await tap(903, "rz:break"); // already at the max — stays 3
+    await tap(903, "rz:break");
     conf = JSON.parse((await dbChat(env, -600)).config);
     assert.equal(conf.broken_level, 3);
     assert.deepEqual(FETCH.of("/editMessageText")[3].body.reply_markup.inline_keyboard, [[{ text: "🩹 Починить", callback_data: "rz:fix" }]]);
@@ -207,7 +206,7 @@ describe("the joke button: «Сломать» really breaks the bot", () => {
     const back = FETCH.of("/editMessageText")[4].body;
     assert.match(back.text, /Модели этого чата/);
     assert.equal(back.reply_markup.inline_keyboard.at(-2)[0].callback_data, "rz:break");
-    assert.equal(FETCH.sends().length, 0); // all in place
+    assert.equal(FETCH.sends().length, 0);
   });
 
   test("while broken: the prompt says so (last line), the reply goes out mangled, history keeps it clean + flagged", async () => {
@@ -219,17 +218,17 @@ describe("the joke button: «Сломать» really breaks the bot", () => {
     const system = FETCH.chatBody().messages[0].content;
     assert.match(system.split("\n").at(-1), /ТЫ СЛОМАН \(2\/3\)/);
     const sent = FETCH.sends()[0].body.text;
-    assert.notEqual(sent, "нормальный ответ про погоду"); // mangled: "[ОШИБКА] █ормальный нормальный ответ…"
+    assert.notEqual(sent, "нормальный ответ про погоду");
     assert.match(sent, /█/);
     const said = (await dbHistory(env, 700)).filter(h => h.role === "assistant").at(-1);
     assert.equal(said.content, "нормальный ответ про погоду");
-    assert.match(said.meta.mode, /^m/); // tagged with the mode it was said in
+    assert.match(said.meta.mode, /^m/);
   });
 
   test("once mended (or past the 30 min), the broken replies vanish from the model's view and the prompt is normal", async () => {
     const env = makeEnv();
     await seedChat(env, 701, {
-      config: { broken_level: 3, broken_until: Date.now() - 1 }, // expired
+      config: { broken_level: 3, broken_until: Date.now() - 1 },
       history: [
         { role: "user", content: "до поломки" },
         { role: "assistant", content: "Я ТОСТЕР █", meta: { broken: true } },

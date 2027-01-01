@@ -1,8 +1,5 @@
 name: CI
 
-# The engine is a reusable library: CI runs typecheck and tests on the neutral pack
-# (without PERSONA_PACK, src/persona/active.ts imports "./default"). Deployment lives in the
-# consuming persona-pack project, which injects its pack via PERSONA_PACK.
 on:
   push:
     branches: [master]
