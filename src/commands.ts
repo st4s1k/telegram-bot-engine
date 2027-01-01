@@ -480,13 +480,8 @@ const ENGINE_COMMANDS: Record<string, CommandHandler> = {
   summary: async (ctx) => {
     // Curate facts BEFORE the summary (just like the daily cron) — the single principle of "before every summary".
     // no-op if rag is off. Best-effort inside.
-    // Queued path: curation runs in this job, the digest is a follow-up job (each gets a full consumer
-    // wall clock). Admin preview and the follow-up itself stay sequential so the caller gets the text.
     if (queueBound(ctx.env) && !ctx._preview && !ctx._summaryFollowup) {
       await runMemoryCuration(ctx);
-      // Flush BEFORE enqueue: the follow-up job reloads chat state and can start on another isolate
-      // immediately. The outer handleTelegramMessage flush would otherwise race that reload and the
-      // digest could miss facts / the advanced _memUptoId.
       if (ctx.chatData._dirty && !ctx.chatData._loadFailed) {
         await flushChatData(ctx.chatId, ctx.env, ctx.chatData);
         ctx.chatData._dirty = false;
@@ -497,9 +492,7 @@ const ENGINE_COMMANDS: Record<string, CommandHandler> = {
         traceId: ctx._trace?.id || "",
         msg: ctx.msg,
       });
-      if (queued) return null; // tryCommand stays silent; the follow-up job posts the digest
-      // Enqueue failed: finish the digest in this same invocation (15 min consumer wall).
-      // Curation already ran — do not run it a second time.
+      if (queued) return null;
     } else if (!ctx._summaryFollowup) {
       await runMemoryCuration(ctx);
     }

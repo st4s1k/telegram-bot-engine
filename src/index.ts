@@ -78,17 +78,12 @@ export default {
         const dKey = "dedup:" + updateId;
         try {
           if (await env.KV.get(dKey)) { await traceRaw(env, msg.chat.id, trace, "dedup", { outcome: "skipped" }); return new Response("ok"); } // already processed
-          // TTL covers queue delay + a long reasoning job (Telegram itself retries within minutes).
           await env.KV.put(dKey, "1", { expirationTtl: DEDUP_TTL_SEC });
         } catch (e: any) {
           console.warn("dedup check failed", { err: e?.message || e });
         }
       }
 
-      // Ack quickly: Telegram retries a webhook that stays open ~60s. waitUntil only lasts 30s
-      // after the response, so long reasoning cannot live on the fetch invocation. When LLM_QUEUE
-      // is bound, enqueue the update and return 200; the consumer (15 min wall) does the LLM work.
-      // Unbound (tests / a deployment that has not created the queue yet) → process inline as before.
       // We swallow errors so as to always return 200 (otherwise Telegram will send a duplicate).
       try {
         if (queueBound(env)) {

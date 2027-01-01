@@ -223,8 +223,6 @@ export function llmIdleTimeoutMs(kind?: string): number {
   return LLM_IDLE_TIMEOUT_MS;
 }
 
-// Visible-answer cap plus a reasoning reserve when the model is thinking. Reasoning tokens count
-// against max_tokens on most providers; without the reserve a long think hits finish=length with empty content.
 export function outputMaxTokens(visible: number, thinking: boolean): number | undefined {
   const visOk = Number.isFinite(visible) && visible > 0;
   if (!thinking) return visOk ? visible : undefined;
@@ -243,10 +241,12 @@ const REASONING_MANDATORY_RE = /reasoning is mandatory|cannot be disabled/i;
 export interface LLMMeta { finishReason?: string }
 interface CallOpts {
   tag?: string; extraLog?: Record<string, unknown>; ctx?: Ctx | null; modelOverride?: string; maxTokens?: number; reasoning?: boolean; onMeta?: (m: LLMMeta) => void;
+  /** reasoning effort (minimal|low|medium|high; "" = the model's default); default cfg.reasoning_effort */
   effort?: string;
+  /** internal: this is the retry after "reasoning is mandatory" — see below */
   mandatoryRetry?: boolean;
+  /** what this call is for, in the trace journal: reply | preview | rewrite | curation | summary | vision | <pack command> (default: reply) */
   kind?: string;
-  /** internal: this is the timeout/empty/length recovery call — do not recurse */
   fallbackTried?: boolean;
 }
 
@@ -266,7 +266,6 @@ export async function callOpenRouter(
   const fbModel = cfg.fallbackModel || "openrouter/free";
   const usedModel = opts.modelOverride || cfg.openrouterModel;
   const thinking = opts.reasoning ?? cfg.reasoning;
-  // Already on the fast path (fallback model, reasoning off) → nothing cheaper to try.
   if (usedModel === fbModel && !thinking) return first.text;
   logLLM(cfg, (opts.tag || "req") + "_fallback", { model: usedModel, fallback: fbModel, outcome: first.outcome });
   const second = await callOpenRouterOnce(cfg, messages, {
@@ -291,9 +290,6 @@ async function callOpenRouterOnce(
   const want = String(effort ?? cfg.reasoning_effort ?? "");
   const plan = planReasoning(await getReasoningMeta(cfg, model), useReasoning, want, mandatoryRetry);
   const capTok = maxTokens ?? cfg.maxTokens;
-  // Mandatory-reasoning retry used to lift a tight aux cap to 8000 because hidden reasoning ate it.
-  // The reserve below is larger than that lift; keep the lift as a floor on the VISIBLE cap so a
-  // 2000-token summary still has room even if the reserve constant is lowered later.
   const lift = mandatoryRetry || (plan.thinking && maxTokens !== undefined);
   const visible = lift && Number.isFinite(capTok) && capTok > 0 ? Math.max(capTok, LLM_REASONING_RETRY_MIN_TOKENS) : capTok;
   const maxTok = outputMaxTokens(visible, plan.thinking);
@@ -335,7 +331,7 @@ async function callOpenRouterOnce(
   if (cfg.openrouterApiKey) headers.Authorization = "Bearer " + cfg.openrouterApiKey;
   if (cfg.openrouterTitle) headers["X-Title"] = asciiHeader(cfg.openrouterTitle);
 
-  // Two timers: the overall cap (a safeguard) and idle (reset on every chunk). Caps depend on kind.
+  // Two timers: the overall cap (a safeguard) and idle (reset on every chunk).
   const ac = new AbortController();
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
   const idleMs = llmIdleTimeoutMs(kind);
@@ -346,7 +342,7 @@ async function callOpenRouterOnce(
   };
   const hardTimer = setTimeout(() => ac.abort("hard"), hardMs);
 
-  // Stream counters live outside the try so a timeout abort can still journal them.
+  // For the trace when nothing visible arrives: how many chunks came, how much hidden reasoning, a mid-stream error.
   let chunks = 0, reasoningChars = 0, streamError = "";
   let finishReason: string | undefined;
   const maxTokSeen = maxTokN;

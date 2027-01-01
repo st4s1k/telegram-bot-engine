@@ -1,9 +1,4 @@
 /* ================= QUEUE (producer + job contract) ================= */
-// Webhook LLM work is handed to a Cloudflare Queue so fetch can return 200 immediately.
-// Telegram retries a webhook that stays open ~60s; waitUntil only lasts 30s after the response.
-// Queue consumers have a 15-minute wall clock — enough for long reasoning.
-// When LLM_QUEUE is unbound (tests, local without the binding) callers process inline.
-
 import { JOB_DONE_TTL_SEC } from "./constants";
 import type { Env, TgMessage } from "./types";
 
