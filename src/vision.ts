@@ -10,7 +10,7 @@ import {
 } from "./utils";
 import { appendHistory, cachePhotoDesc } from "./storage";
 import { callOpenRouter, runLLMWithHistory } from "./llm";
-import { sendTyping, sendAndStore } from "./telegram";
+import { withTyping, sendAndStore } from "./telegram";
 import { buildVisionPrompt, buildPhotoFromCachePrompt } from "./prompts";
 import type { Ctx, LLMMessage } from "./types";
 
@@ -35,7 +35,6 @@ export function splitVisionReply(raw: string): { desc: string; reply: string; ha
 
 export async function handlePhotoMessage(ctx: Ctx): Promise<void> {
   const caption = ctx.textRaw; // text/caption (empty for stickers)
-  const label = visualLabel(ctx);
 
   // Vision is off → a free note into history, without a vision request.
   if (!ctx.cfg.vision) {
@@ -57,8 +56,12 @@ export async function handlePhotoMessage(ctx: Ctx): Promise<void> {
     return;
   }
 
-  await sendTyping(ctx); // "bot is typing" while the vision/text request runs
+  await withTyping(ctx, () => answerPhoto(ctx));
+}
 
+async function answerPhoto(ctx: Ctx): Promise<void> {
+  const caption = ctx.textRaw;
+  const label = visualLabel(ctx);
   // Stable image key. If a description is already in the cache — we do NOT download and do NOT
   // re-send the image to the model: we generate the reply via a text request from the description.
   const key = photoCacheKey(ctx.photo);

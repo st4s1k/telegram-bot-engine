@@ -9,7 +9,8 @@ import {
 } from "./utils";
 import { getChatData, flushChatData, updateHistoryMessage, appendHistory, parseJson, purgeExpiredData } from "./storage";
 import { getGlobalConfig, mergeConfig } from "./config";
-import { sendAndStore, sendTyping, reportError, editTelegramMessage, answerCallbackQuery, deleteTelegramMessage } from "./telegram";
+import { sendAndStore, withTyping, reportError, editTelegramMessage, answerCallbackQuery, deleteTelegramMessage } from "./telegram";
+import { enqueueJob, queueBound } from "./queue";
 import { runLLMWithHistory } from "./llm";
 import { buildReplyPrompt, buildDefaultPrompt } from "./prompts";
 import { isCommand, tryCommand, TECH_COMMANDS } from "./commands";
@@ -215,9 +216,10 @@ export async function handleChatMessage(ctx: Ctx, opts: { force?: boolean } = {}
   const ragQuery = (kind === "default" && ctx.cfg.rag) ? stripBotAddressing(ctx.textRaw || "", ctx.cfg) : "";
   const memories = ragQuery.length >= 4 ? await recallMemories(ctx, ragQuery) : []; // rewrite from context → hybrid (vector + lexical) → dated facts
 
-  await sendTyping(ctx); // instant "bot is typing" feedback while the model thinks
-  const out = await handler(ctx, memories);
-  await sendAndStore(ctx, out);
+  await withTyping(ctx, async () => {
+    const out = await handler(ctx, memories);
+    await sendAndStore(ctx, out);
+  });
   // Fact curation — NOT here: it runs once a day in the daily cron (runDailySummaries), not on every
   // reply. The history window is large; only what gets evicted from it goes into long-term memory —
   // daily curation is enough, and it's cheap (+1 LLM call per day per chat, not per reply).
@@ -261,53 +263,81 @@ export async function runDailySummaries(env: Env, scheduledTimeMs: number): Prom
   }
 
   const rows = ((await env.DB.prepare("SELECT chat_id, config FROM chats").all())?.results as any[]) || [];
+  const day = tzParts(scheduledTimeMs, globalCfg.timezone).day;
   for (const row of rows) {
     const conf = parseJson<Record<string, unknown>>(row.config, {});
     if (conf?.daily_summary !== true && conf?.rag !== true) continue; // neither summary nor long-term memory — skip
 
-    const chatId = row.chat_id;
+    const chatId = String(row.chat_id);
+    if (queueBound(env)) {
+      const phase = conf?.rag === true ? "curation" : "summary";
+      const ok = await enqueueJob(env, {
+        t: "cron", id: `cron-${day}-${chatId}-${phase}`, phase, chatId, scheduledTimeMs, day,
+      });
+      if (ok) continue;
+    }
     try {
-      const chatData = await getChatData(chatId, env);
-      const eff = mergeConfig(globalCfg, chatData.config);
-      // Synthetic message: the cron has no incoming update, yet toLLMMessages/getUserMeta
-      // dereference msg on forceAppendUser. message_id:0 → sending without a reply (allow_sending_without_reply).
-      const syntheticMsg: TgMessage = {
-        message_id: 0,
-        chat: { id: Number(chatId), type: "group" },
-        from: { id: eff.botId ?? 0, first_name: eff.botName, username: eff.botUsername },
-      };
-      const ctx = makeCtx(syntheticMsg, env, eff, chatData);
-      ctx._trace = startTrace("cron-" + tzParts(scheduledTimeMs, eff.timezone).day + "-" + chatId); // one trace per chat per cron day
-
-      // (1) Fact curation BEFORE the summary (no-op if rag is off). We persist the curation
-      // boundary IMMEDIATELY: if the summary step below fails, _memUptoId won't be lost and the next
-      // cron won't re-extract the same delta. We reset _dirty so as not to flush the same thing twice.
-      await runMemoryCuration(ctx);
-      await traceEvent(ctx, "cron", { kind: "curation", outcome: ctx.cfg.rag ? "ran" : "off" });
-      if (ctx.chatData._dirty && !ctx.chatData._loadFailed) {
-        await flushChatData(chatId, env, ctx.chatData);
-        ctx.chatData._dirty = false;
-      }
-
-      // (2) Daily summary (if enabled).
-      if (ctx.cfg.daily_summary) {
-        const { text, maxId, hadNew } = await runIncrementalSummary(ctx, ctx.chatData._dailyUptoId || 0);
-        await traceEvent(ctx, "cron", { kind: "summary", outcome: hadNew ? "sent" : "none", detail: { len: text ? String(text).length : 0 } });
-        if (hadNew) {
-          ctx.chatData._dailyUptoId = maxId;
-          ctx.chatData._dirty = true;
-          const res = await sendAndStore(ctx, text, { skipHistory: true }); // send, but NOT to history
-          // Remember the posted message as the "previous summary" pointer (supergroups deep-link to it next time).
-          if (res?.result?.message_id) ctx.chatData._summaryMsgId = res.result.message_id;
-        }
-      }
-      if (ctx.chatData._dirty && !ctx.chatData._loadFailed) await flushChatData(chatId, env, ctx.chatData);
+      await runDailyChatPhase(env, chatId, scheduledTimeMs, "both");
     } catch (e: any) {
       // A single chat's failure is isolated and mostly self-healing (boundaries are persisted
       // along the way) — log without an alert, so one flaky chat doesn't spam the admin.
       await reportError(env, "runDailySummaries[chat]", e);
     }
   }
+}
+
+export async function runDailyChatPhase(
+  env: Env, chatId: string | number, scheduledTimeMs: number, phase: "curation" | "summary" | "both",
+): Promise<void> {
+  const globalCfg = getGlobalConfig(env);
+  const chatData = await getChatData(chatId, env);
+  const eff = mergeConfig(globalCfg, chatData.config);
+  // Synthetic message: the cron has no incoming update, yet toLLMMessages/getUserMeta
+  // dereference msg on forceAppendUser. message_id:0 → sending without a reply (allow_sending_without_reply).
+  const syntheticMsg: TgMessage = {
+    message_id: 0,
+    chat: { id: Number(chatId), type: "group" },
+    from: { id: eff.botId ?? 0, first_name: eff.botName, username: eff.botUsername },
+  };
+  const ctx = makeCtx(syntheticMsg, env, eff, chatData);
+  const day = tzParts(scheduledTimeMs, eff.timezone).day;
+  ctx._trace = startTrace("cron-" + day + "-" + chatId); // one trace per chat per cron day
+
+  const doCuration = phase === "curation" || phase === "both";
+  const doSummary = phase === "summary" || phase === "both";
+
+  if (doCuration) {
+    // (1) Fact curation BEFORE the summary (no-op if rag is off). We persist the curation
+    // boundary IMMEDIATELY: if the summary step below fails, _memUptoId won't be lost and the next
+    // cron won't re-extract the same delta. We reset _dirty so as not to flush the same thing twice.
+    await runMemoryCuration(ctx);
+    await traceEvent(ctx, "cron", { kind: "curation", outcome: ctx.cfg.rag ? "ran" : "off" });
+    if (ctx.chatData._dirty && !ctx.chatData._loadFailed) {
+      await flushChatData(chatId, env, ctx.chatData);
+      ctx.chatData._dirty = false;
+    }
+    if (phase === "curation" && ctx.cfg.daily_summary && queueBound(env)) {
+      const ok = await enqueueJob(env, {
+        t: "cron", id: `cron-${day}-${chatId}-summary`, phase: "summary",
+        chatId: String(chatId), scheduledTimeMs, day,
+      });
+      if (!ok) throw new Error("cron summary enqueue failed for " + chatId);
+    }
+  }
+
+  if (doSummary && ctx.cfg.daily_summary) {
+    // (2) Daily summary (if enabled).
+    const { text, maxId, hadNew } = await runIncrementalSummary(ctx, ctx.chatData._dailyUptoId || 0);
+    await traceEvent(ctx, "cron", { kind: "summary", outcome: hadNew ? "sent" : "none", detail: { len: text ? String(text).length : 0 } });
+    if (hadNew) {
+      ctx.chatData._dailyUptoId = maxId;
+      ctx.chatData._dirty = true;
+      const res = await sendAndStore(ctx, text, { skipHistory: true }); // send, but NOT to history
+      // Remember the posted message as the "previous summary" pointer (supergroups deep-link to it next time).
+      if (res?.result?.message_id) ctx.chatData._summaryMsgId = res.result.message_id;
+    }
+  }
+  if (ctx.chatData._dirty && !ctx.chatData._loadFailed) await flushChatData(chatId, env, ctx.chatData);
 }
 
 export function pickRandomRandomKind(cfg: BotConfig): string {

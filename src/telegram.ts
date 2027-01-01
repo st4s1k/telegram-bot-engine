@@ -2,7 +2,7 @@
 // Telegram output: converting our "lightweight" markup to MarkdownV2, sending with a
 // fallback to plain, the "typing" indicator, splitting long messages, writing to history.
 
-import { TELEGRAM_MSG_LIMIT, GETFILE_TIMEOUT_MS } from "./constants";
+import { TELEGRAM_MSG_LIMIT, GETFILE_TIMEOUT_MS, TYPING_INTERVAL_MS } from "./constants";
 import { t, tList, DEFAULT_LANG, LOCALES } from "./i18n";
 import { isFallbackMessage, buildAssistantItem, brokenLevel, glitchText } from "./utils";
 import { modeSignature } from "./prompts";
@@ -139,6 +139,16 @@ export async function sendTyping(ctx: Ctx): Promise<void> {
     });
   } catch (e: any) {
     console.warn("sendChatAction failed", { err: e?.message || e });
+  }
+}
+
+export async function withTyping<T>(ctx: Ctx, fn: () => Promise<T>): Promise<T> {
+  await sendTyping(ctx);
+  const timer = setInterval(() => { void sendTyping(ctx); }, TYPING_INTERVAL_MS);
+  try {
+    return await fn();
+  } finally {
+    clearInterval(timer);
   }
 }
 

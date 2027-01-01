@@ -6,6 +6,7 @@
   "main": "src/index.ts",
   "compatibility_date": "2025-10-31",
   "observability": { "enabled": true },
+  "limits": { "cpu_ms": 300000 },
   "vars": {
     "OPENROUTER_HOST": "https://openrouter.ai/api/v1",
     "OPENROUTER_MODEL": "openrouter/free",
@@ -30,5 +31,19 @@
     // For a non-UTC BOT_TZ, set the UTC cron(s) to hit 08:00 LOCAL — two entries cover DST (see the
     // deployment pack's wrangler.jsonc, e.g. "0 5"/"0 6" for Europe/Chisinau).
     "crons": ["0 8 * * *"]
+  },
+  "queues": {
+    "producers": [
+      { "binding": "LLM_QUEUE", "queue": "telegram-bot-engine-llm" }
+    ],
+    "consumers": [
+      {
+        "queue": "telegram-bot-engine-llm",
+        "max_batch_size": 1,
+        "max_batch_timeout": 1,
+        "max_retries": 3,
+        "dead_letter_queue": "telegram-bot-engine-llm-dlq"
+      }
+    ]
   }
 }

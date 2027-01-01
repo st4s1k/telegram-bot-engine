@@ -25,7 +25,7 @@ const {
   handleTelegramMessage, COMMANDS, LLM_COMMANDS, TECH_COMMANDS,
   RANDOM_HANDLERS,
   TELEGRAM_MSG_LIMIT, HISTORY_HARD_CAP_ITEMS, FALLBACK_LLM_ERROR, FALLBACK_NO_CREDITS, LLM_REASONING_RETRY_MIN_TOKENS,
-  LLM_IDLE_TIMEOUT_MS,
+  LLM_IDLE_TIMEOUT_MS, LLM_REASONING_TOKEN_RESERVE,
   // harness
   makeEnv, makeMsg, makeKV, makeCtxFor, photoSizes, sse, jsonResp, streamResp,
   stubRandom, restoreRandom, CONSOLE, clearConsole, FETCH, newFetch,
@@ -86,7 +86,7 @@ describe("callOpenRouter", () => {
     assert.equal(await callOpenRouter(getGlobalConfig(makeEnv()), msgs(), { reasoning: false, maxTokens: 2000 }), "digest");
     const bodies = FETCH.of("/chat/completions").map(c => c.body);
     assert.equal(bodies[0].max_tokens, 2000);
-    assert.equal(bodies[1].max_tokens, LLM_REASONING_RETRY_MIN_TOKENS);
+    assert.equal(bodies[1].max_tokens, LLM_REASONING_RETRY_MIN_TOKENS + LLM_REASONING_TOKEN_RESERVE);
   });
 
   test("an empty stream is journaled with WHY: chunks, reasoning, finish, a mid-stream error", async () => {
@@ -158,18 +158,23 @@ describe("callOpenRouter", () => {
     assert.deepEqual(FETCH.chatBody().reasoning, { enabled: false });
   });
 
-  test("payload: max_tokens = cfg.maxTokens (default 4000)", async () => {
-    await callOpenRouter(getGlobalConfig(makeEnv()), msgs());
+  test("payload: max_tokens = cfg.maxTokens (default 4000) when reasoning is off", async () => {
+    await callOpenRouter(getGlobalConfig(makeEnv({ ENABLE_REASONING: "false" })), msgs());
     assert.equal(FETCH.chatBody().max_tokens, 4000);
   });
 
-  test("payload: max_tokens takes the value from cfg (env override)", async () => {
-    await callOpenRouter(getGlobalConfig(makeEnv({ MAX_TOKENS: "1500" })), msgs());
+  test("payload: reasoning on → visible cap plus a reasoning reserve (budget cannot be eaten entirely)", async () => {
+    await callOpenRouter(getGlobalConfig(makeEnv()), msgs());
+    assert.equal(FETCH.chatBody().max_tokens, 4000 + LLM_REASONING_TOKEN_RESERVE);
+  });
+
+  test("payload: max_tokens takes the value from cfg (env override) when reasoning is off", async () => {
+    await callOpenRouter(getGlobalConfig(makeEnv({ MAX_TOKENS: "1500", ENABLE_REASONING: "false" })), msgs());
     assert.equal(FETCH.chatBody().max_tokens, 1500);
   });
 
-  test("payload: maxTokens 0/invalid → the max_tokens field is not sent", async () => {
-    await callOpenRouter(getGlobalConfig(makeEnv({ MAX_TOKENS: "0" })), msgs());
+  test("payload: maxTokens 0/invalid → the max_tokens field is not sent when reasoning is off", async () => {
+    await callOpenRouter(getGlobalConfig(makeEnv({ MAX_TOKENS: "0", ENABLE_REASONING: "false" })), msgs());
     assert.equal("max_tokens" in FETCH.chatBody(), false);
   });
 
@@ -338,7 +343,7 @@ describe("audit: LLM edge cases", () => {
     vi.useFakeTimers();
     try {
       FETCH.set("chat", () => new Promise(() => {})); // the response never arrives
-      const p = callOpenRouter(getGlobalConfig(makeEnv()), msgs());
+      const p = callOpenRouter(getGlobalConfig(makeEnv({ ENABLE_REASONING: "false", OPENROUTER_FALLBACK_MODEL: "test/model" })), msgs());
       await vi.advanceTimersByTimeAsync(LLM_IDLE_TIMEOUT_MS); // the idle timer fires → ac.abort("idle")
       assert.equal(await p, FALLBACK_LLM_ERROR);
     } finally {
@@ -386,5 +391,39 @@ describe("audit: LLM edge cases", () => {
     FETCH.set("credits", () => jsonResp({ error: "no" }, { ok: false, status: 401 }));
     const out = await fetchOpenRouterUsage(cfg);
     assert.ok(out.includes("$1.50 из $10.00")); // data from /key
+  });
+
+  test("empty / timeout → retry on the fallback model with reasoning off, user gets a real answer", async () => {
+    const env = makeEnv({ OPENROUTER_FALLBACK_MODEL: "fast/model" });
+    let n = 0;
+    FETCH.set("chat", (call) => {
+      n++;
+      if (n === 1) return sse([]);
+      assert.equal(call.body.model, "fast/model");
+      assert.deepEqual(call.body.reasoning, { enabled: false });
+      return sse(["живой ответ"]);
+    });
+    assert.equal(await callOpenRouter(getGlobalConfig(env), msgs()), "живой ответ");
+    assert.equal(FETCH.of("/chat/completions").length, 2);
+  });
+
+  test("timeout trace records chunks and reasoning chars", async () => {
+    vi.useFakeTimers();
+    try {
+      const env = makeEnv({ ENABLE_REASONING: "false", OPENROUTER_FALLBACK_MODEL: "test/model" });
+      const ctx = makeCtxFor(makeMsg({ chatId: 91 }), env);
+      FETCH.set("chat", () => new Promise(() => {}));
+      const p = callOpenRouter(getGlobalConfig(env), msgs(), { ctx, kind: "reply" });
+      await vi.advanceTimersByTimeAsync(LLM_IDLE_TIMEOUT_MS);
+      assert.equal(await p, FALLBACK_LLM_ERROR);
+      const row = await env.DB.prepare("SELECT outcome, detail FROM trace_events WHERE stage='llm' ORDER BY id DESC LIMIT 1").first();
+      assert.equal(row.outcome, "timeout_idle");
+      const why = JSON.parse(JSON.parse(row.detail).response);
+      assert.equal(why.chunks, 0);
+      assert.equal(why.reasoningChars, 0);
+      assert.equal(why.reason, "idle");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

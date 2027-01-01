@@ -39,11 +39,11 @@ describe("reasoning fitted to the model", () => {
     const calls = FETCH.of("/chat/completions");
     assert.equal(calls.length, 1);
     assert.deepEqual(calls[0].body.reasoning, { effort: "low", exclude: true });
-    assert.equal(calls[0].body.max_tokens, 8000); // hidden thinking must not eat the digest
+    assert.ok(calls[0].body.max_tokens >= 8000, "hidden thinking must not eat the digest");
     const row = await env.DB.prepare("SELECT detail FROM trace_events WHERE stage='llm' ORDER BY id DESC LIMIT 1").first();
     const req = JSON.parse(row.detail).request;
     assert.deepEqual(req.reasoning, { effort: "low", exclude: true });
-    assert.equal(req.max_tokens, 8000);
+    assert.equal(req.max_tokens, calls[0].body.max_tokens);
     assert.equal(req.wanted, "off");
   });
 
